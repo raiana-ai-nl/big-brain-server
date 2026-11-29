@@ -1,0 +1,45 @@
+# Exactly one application service: it owns the central Relate database.
+# Do not scale it (`--scale` / replicas): Relate is a single-writer, single-process store.
+name: big-brain
+
+services:
+  big-brain:
+    build:
+      context: .
+    image: big-brain:local
+    container_name: big-brain
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    # Container-internal paths are fixed here; tune the rest in .env.
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "8443"
+      TLS_ENABLED: "true"
+      TLS_CERT_PATH: /app/certs/server.crt
+      TLS_KEY_PATH: /app/certs/server.key
+      TLS_CA_PATH: /app/certs/rootCA.pem
+      RELATE_DB_PATH: /data/relate
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase_service_account
+    ports:
+      # Published on all host interfaces so phones on the LAN can connect.
+      - "${BIND_ADDRESS:-0.0.0.0}:${HOST_PORT:-8443}:8443"
+    volumes:
+      - relate-data:/data
+      - ./certs:/app/certs:ro
+    secrets:
+      - firebase_service_account
+    stop_grace_period: 40s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+secrets:
+  firebase_service_account:
+    file: ./secrets/firebase-service-account.json
+
+volumes:
+  relate-data:

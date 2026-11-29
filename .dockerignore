@@ -1,0 +1,25 @@
+# Never send secrets, keys or local state to the build context.
+certs/
+secrets/
+data/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+.npmrc
+
+node_modules/
+dist/
+coverage/
+tests/
+.git/
+.gitignore
+.vscode/
+.idea/
+*.log
+Dockerfile
+docker-compose.yml
+README.md

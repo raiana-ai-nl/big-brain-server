@@ -1,0 +1,28 @@
+node_modules/
+dist/
+coverage/
+*.log
+
+# Local configuration and state
+.env
+.env.*
+!.env.example
+data/
+# Machine-specific registry override (see README "npm registry")
+.npmrc
+
+# Certificates, keys and credentials: never commit
+certs/*
+!certs/.gitkeep
+secrets/*
+!secrets/.gitkeep
+*.pem
+*.key
+*.crt
+*.p12
+*-service-account*.json
+serviceAccount*.json
+
+.DS_Store
+.idea/
+.vscode/

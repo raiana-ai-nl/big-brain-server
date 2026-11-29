@@ -1,0 +1,193 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import type { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
+import type { AppConfig } from './config.js';
+import { AppError } from './errors.js';
+import authPlugin from './plugins/auth.js';
+import { registerSwagger } from './plugins/swagger.js';
+import { installValidators } from './plugins/validation.js';
+import { brainRoutes } from './routes/brain.js';
+import { deviceRoutes } from './routes/devices.js';
+import { healthRoutes } from './routes/health.js';
+import { syncRoutes } from './routes/sync.js';
+import { ErrorResponse } from './schemas/common.js';
+import { Device } from './schemas/devices.js';
+import { SyncResult } from './schemas/sync.js';
+import { AccessPolicy } from './services/access-policy.js';
+import { DatabaseService } from './services/database.js';
+import { ExactDeduplicationService } from './services/deduplication.js';
+import { DeviceService } from './services/devices.js';
+import { EntityResolver } from './services/entity-resolution.js';
+import { initFirebase } from './services/firebase.js';
+import { NotificationService, type PushTransport } from './services/notifications.js';
+import { SerialQueue } from './services/queue.js';
+import { AdditiveReconciliationService } from './services/reconciliation.js';
+import { SynchronisationService } from './services/synchronisation.js';
+import type { IdentityVerifier } from './types/identity.js';
+
+export interface AppOverrides {
+  /** Replace Firebase token verification (tests). */
+  verifier?: IdentityVerifier;
+  /** Replace FCM delivery (tests). */
+  push?: PushTransport;
+  /** Fastify logger option (tests pass false). */
+  logger?: FastifyServerOptions['logger'];
+}
+
+export interface AppServices {
+  config: AppConfig;
+  queue: SerialQueue;
+  db: DatabaseService;
+  devices: DeviceService;
+  sync: SynchronisationService;
+  notifications: NotificationService;
+  access: AccessPolicy;
+}
+
+export type App = FastifyInstance & { services: AppServices };
+
+const REQUEST_ID = /^[A-Za-z0-9._-]{1,128}$/;
+
+export async function buildApp(config: AppConfig, overrides: AppOverrides = {}): Promise<App> {
+  const logger: FastifyServerOptions['logger'] = overrides.logger ?? {
+    level: config.logLevel,
+    redact: {
+      paths: ['req.headers.authorization', 'req.headers.cookie', 'pushToken', '*.pushToken', 'token', '*.token'],
+      censor: '[redacted]',
+    },
+  };
+
+  const https = config.tls.enabled
+    ? { https: { cert: fs.readFileSync(config.tls.certPath), key: fs.readFileSync(config.tls.keyPath) } }
+    : {};
+
+  const app = Fastify({
+    logger,
+    ...https,
+    bodyLimit: config.bodyLimitBytes,
+    requestIdHeader: 'x-request-id',
+    genReqId: (req) => {
+      const incoming = req.headers['x-request-id'];
+      return typeof incoming === 'string' && REQUEST_ID.test(incoming) ? incoming : randomUUID();
+    },
+    forceCloseConnections: 'idle',
+    return503OnClosing: true,
+  }).withTypeProvider<TypeBoxTypeProvider>() as unknown as FastifyInstance;
+
+  installValidators(app);
+  app.addSchema(ErrorResponse);
+  app.addSchema(Device);
+  app.addSchema(SyncResult);
+
+  app.addHook('onSend', async (request, reply) => {
+    reply.header('x-request-id', request.id);
+  });
+
+  app.setErrorHandler((err: FastifyError | AppError, request, reply) => {
+    let statusCode = 500;
+    let code: string = 'INTERNAL';
+    let message = 'Internal server error';
+    let details: unknown;
+
+    if (err instanceof AppError) {
+      statusCode = err.statusCode;
+      code = err.code;
+      message = err.message;
+      details = err.details;
+      if (err.retryAfterSeconds !== undefined) reply.header('retry-after', String(err.retryAfterSeconds));
+    } else if ((err as FastifyError).validation) {
+      statusCode = 400;
+      code = 'VALIDATION_FAILED';
+      message = err.message;
+      details = (err as FastifyError).validation!.map((v) => ({ path: v.instancePath, message: v.message }));
+    } else if ((err as FastifyError).code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+      statusCode = 413;
+      code = 'PAYLOAD_TOO_LARGE';
+      message = `Request body exceeds ${config.bodyLimitBytes} bytes`;
+    } else if ((err as FastifyError).statusCode && (err as FastifyError).statusCode! < 500) {
+      statusCode = (err as FastifyError).statusCode!;
+      code = statusCode === 404 ? 'NOT_FOUND' : statusCode === 401 ? 'UNAUTHENTICATED' : 'VALIDATION_FAILED';
+      message = err.message;
+    }
+
+    if (statusCode >= 500) request.log.error({ err, errorCategory: code }, 'Request failed');
+    else request.log.info({ errorCategory: code, statusCode }, message);
+
+    void reply.status(statusCode).send({
+      statusCode,
+      code,
+      error: http.STATUS_CODES[statusCode] ?? 'Error',
+      message,
+      requestId: request.id,
+      ...(details === undefined ? {} : { details }),
+    });
+  });
+
+  app.setNotFoundHandler((request, reply) => {
+    void reply.status(404).send({
+      statusCode: 404,
+      code: 'NOT_FOUND',
+      error: 'Not Found',
+      message: `Route ${request.method} ${request.url.split('?')[0]} not found`,
+      requestId: request.id,
+    });
+  });
+
+  // ---- Services -----------------------------------------------------------
+  const log = app.log;
+  const access = new AccessPolicy(config.access);
+  if (access.isOpen) {
+    log.warn('No ALLOWED_UIDS / ALLOWED_EMAILS / ALLOWED_EMAIL_DOMAINS configured: every verified user of the Firebase project is admitted');
+  }
+
+  const firebase = overrides.verifier && overrides.push ? undefined : initFirebase(config, log);
+  const verifier = overrides.verifier ?? firebase!.verifier;
+  const push = overrides.push ?? firebase!.push;
+
+  const queue = new SerialQueue(config.queue.maxPending);
+  const db = new DatabaseService(config.relateDbPath, queue, log, { statementTimeoutMs: config.queue.statementTimeoutMs });
+  await db.open();
+
+  const devices = new DeviceService(db, config.brainId, log);
+  await devices.ensureBrain();
+  const notifications = new NotificationService(db, push, access, log);
+  const sync = new SynchronisationService(
+    db,
+    new ExactDeduplicationService(),
+    new EntityResolver(),
+    new AdditiveReconciliationService(),
+    notifications,
+    config,
+    log,
+  );
+
+  let shuttingDown = false;
+  app.addHook('preClose', async () => {
+    shuttingDown = true;
+    log.info('Shutting down: refusing new requests');
+  });
+  app.addHook('onClose', async () => {
+    await notifications.drain(Math.min(10_000, config.shutdownTimeoutMs / 2));
+    await db.close();
+    await firebase?.close();
+  });
+
+  // ---- Routes -------------------------------------------------------------
+  await registerSwagger(app, config.apiDocsEnabled);
+  await app.register(authPlugin, { verifier, access });
+  await app.register(healthRoutes, { db, queue, notifications, isShuttingDown: () => shuttingDown });
+  await app.register(
+    async (api) => {
+      api.addHook('onRequest', api.requireMember);
+      await api.register(deviceRoutes, { devices });
+      await api.register(syncRoutes, { sync });
+      await api.register(brainRoutes, { sync });
+    },
+    { prefix: '/api/v1' },
+  );
+
+  const services: AppServices = { config, queue, db, devices, sync, notifications, access };
+  return Object.assign(app, { services });
+}
