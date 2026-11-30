@@ -1,0 +1,595 @@
+<title>Big Brain Architecture</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one long technical page; a live system diagram up top, then layers read top-down like the request path. */
+:root {
+  --bg: #f3f5f8;
+  --surface: #ffffff;
+  --ink: #141b26;
+  --muted: #5a6577;
+  --line: #d5dbe4;
+  --accent: #1f6feb;      /* request path */
+  --accent-2: #c2410c;    /* push / outbound */
+  --db: #0f766e;          /* Relate */
+  --accent-soft: #e3edfd;
+  --db-soft: #dcf2ef;
+  --warn-soft: #fbe9df;
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e131b; --surface: #161d28; --ink: #e6ebf2; --muted: #95a1b3; --line: #2a3443;
+    --accent: #5a9bff; --accent-2: #f28b50; --db: #3cc2b1;
+    --accent-soft: #17263d; --db-soft: #12302d; --warn-soft: #3a2318; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e131b; --surface: #161d28; --ink: #e6ebf2; --muted: #95a1b3; --line: #2a3443;
+  --accent: #5a9bff; --accent-2: #f28b50; --db: #3cc2b1;
+  --accent-soft: #17263d; --db-soft: #12302d; --warn-soft: #3a2318; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 15px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 64px;
+}
+.wrap { max-width: 1080px; margin: 0 auto; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; line-height: 1.2; margin: 0; }
+h1 { font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -0.02em; }
+h2 { font-size: 1.6rem; letter-spacing: -0.01em; }
+h3 { font-size: 1.05rem; }
+p { margin: 0; max-width: 68ch; }
+code, .mono { font-family: var(--font-mono); font-size: 0.86em; }
+.eyebrow { font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+header.hero { padding-block: 48px 24px; display: grid; gap: 14px; }
+header.hero p { color: var(--muted); font-size: 1.05rem; }
+section { padding-block: 40px 8px; display: grid; gap: 18px; border-top: 1px solid var(--line); margin-top: 32px; }
+.lead { color: var(--muted); }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; min-width: 0; }
+
+/* ---- system diagram ---- */
+.diagram { overflow-x: auto; }
+.diagram svg { display: block; width: 100%; min-width: 760px; height: auto; }
+.diagram text { font-family: var(--font-body); fill: var(--ink); }
+.diagram .small { font-size: 11px; fill: var(--muted); }
+.diagram .mono { font-family: var(--font-mono); font-size: 11px; fill: var(--muted); }
+.box { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
+.box.proc { fill: var(--bg); stroke: var(--accent); stroke-dasharray: 6 4; }
+.box.db { fill: var(--db-soft); stroke: var(--db); }
+.box.ext { fill: var(--warn-soft); stroke: var(--accent-2); }
+.box.layer { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1; }
+.wire { fill: none; stroke: var(--line); stroke-width: 2; }
+.wire.out { stroke-dasharray: 4 4; }
+.pkt { fill: var(--accent); }
+.pkt.out { fill: var(--accent-2); }
+.pkt.db { fill: var(--db); }
+.legend { display: flex; flex-wrap: wrap; gap: 18px; font-size: 0.85rem; color: var(--muted); }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+
+/* ---- lifecycle stepper ---- */
+.stepper { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 18px; }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.steps li button {
+  width: 100%; text-align: left; display: grid; grid-template-columns: 28px 1fr; gap: 10px; align-items: baseline;
+  background: none; border: 1px solid transparent; border-radius: 8px; padding: 8px 10px; color: var(--ink); font: inherit; cursor: pointer;
+}
+.steps li button:hover { background: var(--bg); }
+.steps li button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.steps li button[aria-current="step"] { background: var(--accent-soft); border-color: var(--accent); }
+.steps .n { font-family: var(--font-mono); font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.detail { display: grid; gap: 12px; align-content: start; }
+.detail .where { font-family: var(--font-mono); font-size: 0.8rem; color: var(--accent); }
+.progress { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.progress i { display: block; height: 100%; width: 0; background: var(--accent); }
+.controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+button.btn { font: 500 0.85rem var(--font-body); padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+button.btn:hover { border-color: var(--accent); }
+button.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---- queue sim ---- */
+.queue-sim { display: grid; gap: 14px; }
+.lane { position: relative; height: 92px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+.lane .zone { position: absolute; top: 8px; bottom: 8px; border-radius: 6px; display: grid; place-items: end center; padding-bottom: 4px; font: 500 0.72rem var(--font-mono); color: var(--muted); }
+.lane .zone.wait { left: 8%; width: 52%; border: 1px dashed var(--line); }
+.lane .zone.run { left: 66%; width: 13%; border: 1.5px solid var(--accent); }
+.lane .zone.db { left: 84%; width: 13%; background: var(--db-soft); border: 1.5px solid var(--db); color: var(--db); }
+.job { position: absolute; top: 26px; width: 30px; height: 30px; border-radius: 6px; display: grid; place-items: center; font: 600 0.7rem var(--font-mono); color: #fff; transition: left .45s ease, opacity .3s, transform .3s; }
+.job.r { background: var(--accent); }
+.job.w { background: var(--accent-2); }
+.job.rej { background: #b91c1c; }
+.stats { display: flex; flex-wrap: wrap; gap: 18px; font-size: 0.85rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stats b { color: var(--ink); font-family: var(--font-mono); font-weight: 500; }
+
+/* ---- components ---- */
+.layers { display: grid; gap: 14px; }
+.layer { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px; align-items: start; }
+.layer > h3 { padding-top: 10px; }
+.layer > h3 small { display: block; font: 400 0.78rem var(--font-mono); color: var(--muted); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: grid; gap: 4px; align-content: start; min-width: 0; }
+.card .file { font-family: var(--font-mono); font-size: 0.75rem; color: var(--accent); overflow-wrap: anywhere; }
+.card p { font-size: 0.88rem; color: var(--muted); }
+.card.db .file { color: var(--db); }
+.card.out .file { color: var(--accent-2); }
+
+/* ---- packages ---- */
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; min-width: 620px; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font: 500 0.75rem var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+td:first-child { font-family: var(--font-mono); font-size: 0.84rem; white-space: nowrap; }
+td.v { font-family: var(--font-mono); font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tag { display: inline-block; font: 500 0.7rem var(--font-mono); padding: 1px 7px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); }
+.tag.dev { background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
+
+/* ---- push pipeline ---- */
+.pipeline { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0; counter-reset: s; }
+.stage { position: relative; padding: 14px 14px 14px 14px; border: 1px solid var(--line); background: var(--surface); margin-left: -1px; margin-top: -1px; display: grid; gap: 6px; align-content: start; min-width: 0; }
+.stage .k { font: 500 0.72rem var(--font-mono); color: var(--muted); }
+.stage p { font-size: 0.85rem; color: var(--muted); }
+.stage.lit { background: var(--accent-soft); }
+.stage.lit .k { color: var(--accent); }
+.tx-band { font: 500 0.75rem var(--font-mono); color: var(--db); border: 1.5px solid var(--db); border-radius: 6px; padding: 6px 10px; background: var(--db-soft); }
+
+/* ---- data model ---- */
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.facts { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.facts li { display: grid; grid-template-columns: 14px 1fr; gap: 10px; }
+.facts li::before { content: ""; width: 8px; height: 8px; margin-top: 8px; border-radius: 2px; background: var(--accent); }
+.facts li.d::before { background: var(--db); }
+.facts li.o::before { background: var(--accent-2); }
+.model svg { width: 100%; height: auto; display: block; }
+.model text { font-family: var(--font-mono); font-size: 11px; fill: var(--ink); }
+.model .rel { font-size: 9.5px; fill: var(--muted); }
+.model .node { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
+.model .node.k { fill: var(--db-soft); stroke: var(--db); }
+.model .edge { stroke: var(--muted); stroke-width: 1.2; fill: none; marker-end: url(#arr); }
+.model #arr path { fill: var(--muted); }
+
+footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
+
+@media (max-width: 760px) {
+  .stepper { grid-template-columns: 1fr; }
+  .layer { grid-template-columns: 1fr; gap: 6px; }
+  .layer > h3 { padding-top: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .job { transition: none; }
+  .diagram .pkt { display: none; }
+}
+</style>
+
+<div class="wrap">
+  <header class="hero">
+    <span class="eyebrow">BigBrainServer · architecture</span>
+    <h1>One process owns the graph</h1>
+    <p>Big Brain is a single Node.js service. It terminates HTTPS itself, verifies Firebase sign-ins, and writes every change to an embedded Relate graph database through one serial queue. Phones sync with it over the LAN, and it nudges them through Firebase Cloud Messaging when the graph moves.</p>
+  </header>
+
+  <!-- System diagram -->
+  <div class="panel diagram" role="img" aria-label="System diagram: phones call the Big Brain container over HTTPS on port 8443. Inside one Node.js process, Fastify passes requests through authentication and validation into routes and services, then through a serial queue into the embedded Relate database on the data volume. firebase-admin verifies tokens against Firebase Auth and sends data-only pushes through FCM back to the phones.">
+    <svg viewBox="0 0 980 430" xmlns="http://www.w3.org/2000/svg">
+      <!-- clients -->
+      <rect class="box" x="20" y="60" width="130" height="64" rx="10"/>
+      <text x="85" y="88" text-anchor="middle" font-weight="600">iPhone</text>
+      <text x="85" y="106" text-anchor="middle" class="small">app + local graph</text>
+      <rect class="box" x="20" y="150" width="130" height="64" rx="10"/>
+      <text x="85" y="178" text-anchor="middle" font-weight="600">Android</text>
+      <text x="85" y="196" text-anchor="middle" class="small">app + local graph</text>
+      <rect class="box" x="20" y="240" width="130" height="64" rx="10"/>
+      <text x="85" y="268" text-anchor="middle" font-weight="600">Other device</text>
+      <text x="85" y="286" text-anchor="middle" class="small">tablet, laptop</text>
+
+      <!-- container -->
+      <rect x="215" y="20" width="560" height="390" rx="14" fill="none" stroke="var(--line)" stroke-width="1.5"/>
+      <text x="232" y="44" class="mono">docker compose · service big-brain · :8443</text>
+      <rect class="box proc" x="232" y="56" width="526" height="270" rx="10"/>
+      <text x="248" y="78" class="mono">node dist/index.js  (one process, non-root)</text>
+
+      <rect class="box layer" x="248" y="92" width="120" height="216" rx="8"/>
+      <text x="308" y="118" text-anchor="middle" font-weight="600">Fastify</text>
+      <text x="308" y="138" text-anchor="middle" class="small">native HTTPS</text>
+      <text x="308" y="170" text-anchor="middle" class="mono">auth</text>
+      <text x="308" y="190" text-anchor="middle" class="mono">requireMember</text>
+      <text x="308" y="210" text-anchor="middle" class="mono">Ajv schemas</text>
+      <text x="308" y="230" text-anchor="middle" class="mono">error handler</text>
+      <text x="308" y="262" text-anchor="middle" class="small">/health /ready</text>
+      <text x="308" y="280" text-anchor="middle" class="small">/api/v1/*</text>
+
+      <rect class="box" x="388" y="92" width="150" height="216" rx="8"/>
+      <text x="463" y="118" text-anchor="middle" font-weight="600">Services</text>
+      <text x="463" y="150" text-anchor="middle" class="mono">DeviceService</text>
+      <text x="463" y="170" text-anchor="middle" class="mono">Synchronisation</text>
+      <text x="463" y="190" text-anchor="middle" class="mono">EntityResolver</text>
+      <text x="463" y="210" text-anchor="middle" class="mono">Reconciliation</text>
+      <text x="463" y="230" text-anchor="middle" class="mono">AccessPolicy</text>
+      <text x="463" y="262" text-anchor="middle" class="mono">Notifications</text>
+
+      <rect class="box" x="558" y="92" width="80" height="216" rx="8"/>
+      <text x="598" y="118" text-anchor="middle" font-weight="600">Queue</text>
+      <text x="598" y="138" text-anchor="middle" class="small">p-queue</text>
+      <text x="598" y="154" text-anchor="middle" class="small">concurrency 1</text>
+      <g fill="var(--accent-soft)" stroke="var(--accent)">
+        <rect x="578" y="180" width="40" height="14" rx="3"/><rect x="578" y="200" width="40" height="14" rx="3"/><rect x="578" y="220" width="40" height="14" rx="3"/>
+      </g>
+      <rect x="578" y="252" width="40" height="18" rx="3" fill="var(--accent)"/>
+      <text x="598" y="290" text-anchor="middle" class="small">1 at a time</text>
+
+      <rect class="box db" x="658" y="92" width="84" height="216" rx="8"/>
+      <text x="700" y="118" text-anchor="middle" font-weight="600">Relate</text>
+      <text x="700" y="138" text-anchor="middle" class="small">embedded</text>
+      <text x="700" y="154" text-anchor="middle" class="small">via koffi</text>
+      <text x="700" y="200" text-anchor="middle" class="mono">WAL</text>
+      <text x="700" y="218" text-anchor="middle" class="mono">Parquet</text>
+      <text x="700" y="236" text-anchor="middle" class="mono">Cypher 25</text>
+
+      <!-- volume, certs, secret -->
+      <rect class="box db" x="640" y="346" width="118" height="50" rx="8"/>
+      <text x="699" y="368" text-anchor="middle" font-weight="600">/data</text>
+      <text x="699" y="385" text-anchor="middle" class="small">relate-data volume</text>
+      <rect class="box" x="248" y="346" width="160" height="50" rx="8"/>
+      <text x="328" y="368" text-anchor="middle" font-weight="600">./certs (ro)</text>
+      <text x="328" y="385" text-anchor="middle" class="small">mkcert server.crt/.key</text>
+      <rect class="box" x="424" y="346" width="200" height="50" rx="8"/>
+      <text x="524" y="368" text-anchor="middle" font-weight="600">Docker secret</text>
+      <text x="524" y="385" text-anchor="middle" class="small">firebase service account</text>
+      <path class="wire" d="M700 308 V346"/>
+      <path class="wire" d="M328 346 V308"/>
+      <path class="wire" d="M524 346 V308"/>
+
+      <!-- Firebase -->
+      <rect class="box ext" x="820" y="70" width="140" height="70" rx="10"/>
+      <text x="890" y="98" text-anchor="middle" font-weight="600">Firebase Auth</text>
+      <text x="890" y="118" text-anchor="middle" class="small">verify ID tokens</text>
+      <rect class="box ext" x="820" y="230" width="140" height="70" rx="10"/>
+      <text x="890" y="258" text-anchor="middle" font-weight="600">FCM → APNs</text>
+      <text x="890" y="278" text-anchor="middle" class="small">data-only signals</text>
+
+      <!-- wires -->
+      <path id="w-ip" class="wire" d="M150 92 C190 92 200 170 248 170"/>
+      <path id="w-an" class="wire" d="M150 182 C190 182 200 190 248 190"/>
+      <path id="w-ot" class="wire" d="M150 272 C190 272 200 210 248 210"/>
+      <path id="w-fs" class="wire" d="M368 200 H388"/>
+      <path id="w-sq" class="wire" d="M538 200 H558"/>
+      <path id="w-qd" class="wire" d="M638 200 H658"/>
+      <path id="w-auth" class="wire out" d="M368 130 C480 40 760 40 820 105"/>
+      <path id="w-fcm" class="wire out" d="M538 262 C680 330 770 300 820 265"/>
+      <path id="w-back" class="wire out" d="M890 300 C890 420 120 430 85 304"/>
+
+      <!-- moving packets -->
+      <g class="pkts">
+        <circle class="pkt" r="5"><animateMotion dur="3.2s" repeatCount="indefinite" begin="-0s"><mpath href="#w-ip"/></animateMotion></circle>
+        <circle class="pkt" r="5"><animateMotion dur="3.6s" repeatCount="indefinite" begin="-1.1s"><mpath href="#w-an"/></animateMotion></circle>
+        <circle class="pkt" r="5"><animateMotion dur="3.4s" repeatCount="indefinite" begin="-2s"><mpath href="#w-ot"/></animateMotion></circle>
+        <circle class="pkt out" r="4"><animateMotion dur="2.6s" repeatCount="indefinite" begin="-.4s"><mpath href="#w-auth"/></animateMotion></circle>
+        <circle class="pkt db" r="4"><animateMotion dur="1.2s" repeatCount="indefinite" begin="-0s"><mpath href="#w-qd"/></animateMotion></circle>
+        <circle class="pkt out" r="4"><animateMotion dur="2.4s" repeatCount="indefinite" begin="-1.5s"><mpath href="#w-fcm"/></animateMotion></circle>
+        <circle class="pkt out" r="5"><animateMotion dur="4.5s" repeatCount="indefinite" begin="-2.2s"><mpath href="#w-back"/></animateMotion></circle>
+      </g>
+    </svg>
+  </div>
+  <div class="legend">
+    <span style="--c: var(--accent)">HTTPS requests from devices</span>
+    <span style="--c: var(--db)">serialised database work</span>
+    <span style="--c: var(--accent-2)">calls out to Firebase, pushes back to devices</span>
+  </div>
+
+  <!-- Request lifecycle -->
+  <section id="lifecycle">
+    <span class="eyebrow">Request lifecycle</span>
+    <h2>What happens to one <code>POST /api/v1/sync/push</code></h2>
+    <p class="lead">Every API request takes the same path. Step through it, or let it play.</p>
+    <div class="stepper panel">
+      <ol class="steps" id="steps"></ol>
+      <div class="detail" aria-live="polite">
+        <div class="progress"><i id="bar"></i></div>
+        <span class="eyebrow" id="d-n"></span>
+        <h3 id="d-title"></h3>
+        <span class="where" id="d-where"></span>
+        <p id="d-body"></p>
+        <div class="controls">
+          <button class="btn" id="prev" type="button">Previous</button>
+          <button class="btn" id="play" type="button">Pause</button>
+          <button class="btn" id="next" type="button">Next</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Queue -->
+  <section id="queue">
+    <span class="eyebrow">Concurrency</span>
+    <h2>Requests run in parallel. The database never does.</h2>
+    <p class="lead">Fastify handles many connections at once, but Relate is a single-writer store, so every read and write goes through <code>SerialQueue</code>: a p-queue with concurrency 1. When more than <code>DB_QUEUE_MAX_PENDING</code> operations are waiting (100 by default), new requests get <code>503 QUEUE_FULL</code> with <code>Retry-After: 2</code> instead of piling up. The simulation below uses a depth of 6 so you can see that happen.</p>
+    <div class="panel queue-sim">
+      <div class="lane" id="lane" aria-hidden="true">
+        <div class="zone wait">waiting (max 6 here)</div>
+        <div class="zone run">running</div>
+        <div class="zone db">Relate</div>
+      </div>
+      <div class="controls">
+        <button class="btn" id="burst" type="button">Send a burst of 10 requests</button>
+        <div class="stats">
+          <span>completed <b id="s-done">0</b></span>
+          <span>rejected with 503 <b id="s-rej">0</b></span>
+          <span>max running at once <b id="s-max">0</b></span>
+        </div>
+      </div>
+      <div class="legend">
+        <span style="--c: var(--accent)">read (status, pull, list)</span>
+        <span style="--c: var(--accent-2)">write (register, push)</span>
+      </div>
+    </div>
+    <p class="lead">A write runs as one Relate transaction (<code>begin</code> → statements → <code>commit</code>, or <code>rollback</code> on any error) inside a single queue slot, so no other statement can interleave. An <code>AsyncLocalStorage</code> guard rejects re-entrant <code>queue.run</code> calls instead of letting them deadlock.</p>
+  </section>
+
+  <!-- Sync pipeline -->
+  <section id="push">
+    <span class="eyebrow">Inside one sync push</span>
+    <h2>Additive merge, in a single transaction</h2>
+    <p class="lead">Devices only ever add knowledge. The server resolves which central entity each node refers to, adds what is new, and records contradictions instead of overwriting facts. Entities are never merged by name.</p>
+    <div class="tx-band">Relate transaction · one queue slot · all or nothing</div>
+    <div class="pipeline" id="pipeline">
+      <div class="stage"><span class="k">ownership</span><h3>Device check</h3><p>The device must belong to the signed-in user, be active, and the user must be a brain member.</p></div>
+      <div class="stage"><span class="k">idempotency</span><h3>Batch lookup</h3><p>Same deviceId + batchId with the same payload hash returns the stored result. A different payload gives 409.</p></div>
+      <div class="stage"><span class="k">resolution</span><h3>Entity resolver</h3><p>Stable key → <code>k_sha256</code>. Known local id → its mapping. Otherwise a new <code>n_uuid</code>.</p></div>
+      <div class="stage"><span class="k">reconciliation</span><h3>Additive apply</h3><p>Create new nodes and relationships, add missing properties, record conflicts as <code>SystemFactConflict</code>.</p></div>
+      <div class="stage"><span class="k">versioning</span><h3>Version bump</h3><p>If anything changed, the graph version goes up by exactly one and the batch is marked COMMITTED.</p></div>
+      <div class="stage"><span class="k">after commit</span><h3>Signal devices</h3><p><code>GRAPH_UPDATED</code> goes to the brain's other devices via FCM, outside the transaction.</p></div>
+    </div>
+  </section>
+
+  <!-- Components -->
+  <section id="components">
+    <span class="eyebrow">Created components</span>
+    <h2>The codebase, layer by layer</h2>
+    <div class="layers">
+      <div class="layer">
+        <h3>Entry &amp; wiring<small>src/</small></h3>
+        <div class="cards">
+          <div class="card"><span class="file">index.ts</span><h3>Process entry</h3><p>Loads config, builds the app, listens, handles SIGTERM/SIGINT with a forced-exit timeout. Exits 78 on bad config.</p></div>
+          <div class="card"><span class="file">app.ts</span><h3>buildApp()</h3><p>Creates Fastify with HTTPS, a redacting logger, request ids, error and 404 handlers, and wires every service. Accepts fakes for tests.</p></div>
+          <div class="card"><span class="file">config.ts</span><h3>loadConfig()</h3><p>Parses and validates every environment variable into a typed config, or throws ConfigError.</p></div>
+          <div class="card"><span class="file">errors.ts</span><h3>AppError family</h3><p>Status code, stable error code, Retry-After. QueueFullError, ShuttingDownError, DatabaseError.</p></div>
+          <div class="card"><span class="file">healthcheck.ts</span><h3>Docker probe</h3><p>Calls /health over TLS, verified against rootCA.pem, for the container HEALTHCHECK.</p></div>
+        </div>
+      </div>
+      <div class="layer">
+        <h3>HTTP plugins<small>src/plugins/</small></h3>
+        <div class="cards">
+          <div class="card"><span class="file">auth.ts</span><h3>Authentication</h3><p>Reads the Bearer token, verifies it, sets <code>request.identity</code>. <code>requireMember</code> applies the access policy: 401 or 403.</p></div>
+          <div class="card"><span class="file">validation.ts</span><h3>Strict validators</h3><p>Two Ajv instances: bodies are never type-coerced, query and path params are. Unknown fields are stripped.</p></div>
+          <div class="card"><span class="file">swagger.ts</span><h3>OpenAPI 3.1</h3><p>Generated from the route schemas. Swagger UI at /docs when API_DOCS_ENABLED is on.</p></div>
+        </div>
+      </div>
+      <div class="layer">
+        <h3>Routes &amp; schemas<small>src/routes/ · src/schemas/</small></h3>
+        <div class="cards">
+          <div class="card"><span class="file">routes/health.ts</span><h3>Liveness &amp; readiness</h3><p>/health always answers; /ready reports database, queue and shutdown state.</p></div>
+          <div class="card"><span class="file">routes/devices.ts</span><h3>Device endpoints</h3><p>Register, list, get, update, push token, deactivate.</p></div>
+          <div class="card"><span class="file">routes/sync.ts · brain.ts</span><h3>Sync &amp; status</h3><p>Push, batch status, cursor pull, and the brain summary.</p></div>
+          <div class="card"><span class="file">schemas/*.ts</span><h3>TypeBox schemas</h3><p>One definition gives TypeScript types, runtime validation and the OpenAPI document.</p></div>
+        </div>
+      </div>
+      <div class="layer">
+        <h3>Domain services<small>src/services/</small></h3>
+        <div class="cards">
+          <div class="card"><span class="file">devices.ts</span><h3>DeviceService</h3><p>Ownership rules, registration and reactivation, moves a push token away from any other device.</p></div>
+          <div class="card"><span class="file">synchronisation.ts</span><h3>SynchronisationService</h3><p>Push, batch status, cursor pull, brain status. Owns the transaction and the graph version.</p></div>
+          <div class="card"><span class="file">entity-resolution.ts</span><h3>EntityResolver</h3><p>Pluggable strategies: stable keys, then device-local mappings. The extension point for future AI matching.</p></div>
+          <div class="card"><span class="file">reconciliation.ts</span><h3>Reconciliation</h3><p>Additive apply with a pluggable ConflictPolicy (default: keep existing and record the conflict).</p></div>
+          <div class="card"><span class="file">deduplication.ts</span><h3>Exact deduplication</h3><p>Canonical JSON and SHA-256 fingerprints for batch idempotency and duplicate relationships.</p></div>
+          <div class="card"><span class="file">access-policy.ts</span><h3>AccessPolicy</h3><p>Allow-lists by uid, verified email or verified email domain. Open when nothing is configured.</p></div>
+        </div>
+      </div>
+      <div class="layer">
+        <h3>Infrastructure<small>src/services/</small></h3>
+        <div class="cards">
+          <div class="card db"><span class="file">database.ts</span><h3>DatabaseService</h3><p>Opens Relate, applies constraints and indexes, exposes <code>read()</code> and transactional <code>write()</code>, checkpoints on close.</p></div>
+          <div class="card db"><span class="file">queue.ts</span><h3>SerialQueue</h3><p>p-queue with concurrency 1, backpressure, re-entrancy guard and drain on shutdown.</p></div>
+          <div class="card out"><span class="file">firebase.ts</span><h3>Firebase adapter</h3><p>Token verification and the FCM transport (<code>sendEach</code> in chunks of 500). Emulator mode for local tests.</p></div>
+          <div class="card out"><span class="file">notifications.ts</span><h3>NotificationService</h3><p>Sends signal-only events to devices, drops tokens FCM reports as dead, tracks in-flight sends for shutdown.</p></div>
+        </div>
+      </div>
+      <div class="layer">
+        <h3>Around the code<small>repo root</small></h3>
+        <div class="cards">
+          <div class="card"><span class="file">Dockerfile · docker-compose.yml</span><h3>Container</h3><p>Multi-stage node:24-bookworm-slim build, non-root user, one service, /data volume, cert mount, secret.</p></div>
+          <div class="card"><span class="file">scripts/generate-certs.sh</span><h3>Certificates</h3><p>mkcert (or openssl) certificate for the LAN IP, localhost and loopback, plus rootCA.pem for phones.</p></div>
+          <div class="card"><span class="file">scripts/smoke-test.mjs</span><h3>Smoke test</h3><p>End-to-end checks against a running server with real Firebase tokens, TLS verification on.</p></div>
+          <div class="card"><span class="file">tests/</span><h3>86 Vitest tests</h3><p>Unit tests plus integration tests through Fastify inject, child-process persistence and a real HTTPS server.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Packages -->
+  <section id="packages">
+    <span class="eyebrow">Used packages</span>
+    <h2>Dependencies</h2>
+    <p class="lead">Everything runs in one Node.js 24 process, managed with pnpm 12. There is no other database, queue server or reverse proxy.</p>
+    <div class="panel table-wrap">
+      <table>
+        <thead><tr><th>Package</th><th>Version</th><th>Kind</th><th>What it does here</th></tr></thead>
+        <tbody>
+          <tr><td>fastify</td><td class="v">5.12.8</td><td><span class="tag">runtime</span></td><td>HTTP server with native TLS, hooks, logging (pino) and schema-based validation.</td></tr>
+          <tr><td>@relate/relate</td><td class="v">1.4.0</td><td><span class="tag">runtime</span></td><td>The embedded graph database, loaded as a native library through koffi. Cypher 25, WAL plus Parquet storage.</td></tr>
+          <tr><td>firebase-admin</td><td class="v">14.5.1</td><td><span class="tag">runtime</span></td><td>Verifies Firebase ID tokens and sends FCM messages.</td></tr>
+          <tr><td>p-queue</td><td class="v">10.0.0</td><td><span class="tag">runtime</span></td><td>The concurrency-1 queue in front of the database.</td></tr>
+          <tr><td>typebox</td><td class="v">1.4.7</td><td><span class="tag">runtime</span></td><td>JSON Schema builder with static TypeScript types.</td></tr>
+          <tr><td>@fastify/type-provider-typebox</td><td class="v">6.3.0</td><td><span class="tag">runtime</span></td><td>Connects TypeBox types to Fastify route handlers.</td></tr>
+          <tr><td>ajv · ajv-formats</td><td class="v">8.20 · 3.0</td><td><span class="tag">runtime</span></td><td>The custom strict validators (no coercion on bodies) and date-time formats.</td></tr>
+          <tr><td>@fastify/swagger · swagger-ui</td><td class="v">9.9 · 6.1</td><td><span class="tag">runtime</span></td><td>OpenAPI generation and the optional /docs UI.</td></tr>
+          <tr><td>fastify-plugin</td><td class="v">6.0.1</td><td><span class="tag">runtime</span></td><td>Lets the auth plugin decorate the root instance.</td></tr>
+          <tr><td>typescript</td><td class="v">7.0.2</td><td><span class="tag dev">dev</span></td><td>Strict compile to dist/ (NodeNext modules).</td></tr>
+          <tr><td>vitest</td><td class="v">5.1.2</td><td><span class="tag dev">dev</span></td><td>Test runner, forked workers so each test file gets its own native Relate handle.</td></tr>
+          <tr><td>tsx</td><td class="v">4.23</td><td><span class="tag dev">dev</span></td><td><code>pnpm dev</code> with live reload.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Data model -->
+  <section id="model">
+    <span class="eyebrow">Inside Relate</span>
+    <h2>Knowledge and bookkeeping live in one graph</h2>
+    <div class="two">
+      <div class="panel model">
+        <svg viewBox="0 0 440 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Data model: SystemUser owns SystemDevice and is a member of SystemBrain. A device submitted SystemSyncBatch records, each batch asserted Knowledge nodes and may raise SystemFactConflict records. SystemLocalId maps device ids to knowledge nodes. SystemGraphVersion hangs off the brain.">
+          <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z"/></marker></defs>
+          <rect class="node" x="10" y="20" width="110" height="32" rx="16"/><text x="65" y="40" text-anchor="middle">SystemUser</text>
+          <rect class="node" x="165" y="20" width="110" height="32" rx="16"/><text x="220" y="40" text-anchor="middle">SystemBrain</text>
+          <rect class="node" x="315" y="20" width="118" height="32" rx="16"/><text x="374" y="40" text-anchor="middle">GraphVersion</text>
+          <rect class="node" x="10" y="130" width="110" height="32" rx="16"/><text x="65" y="150" text-anchor="middle">SystemDevice</text>
+          <rect class="node" x="165" y="130" width="120" height="32" rx="16"/><text x="225" y="150" text-anchor="middle">SystemSyncBatch</text>
+          <rect class="node k" x="315" y="130" width="118" height="32" rx="16"/><text x="374" y="150" text-anchor="middle">:Knowledge</text>
+          <rect class="node" x="165" y="240" width="130" height="32" rx="16"/><text x="230" y="260" text-anchor="middle">SystemFactConflict</text>
+          <rect class="node" x="315" y="240" width="118" height="32" rx="16"/><text x="374" y="260" text-anchor="middle">SystemLocalId</text>
+          <path class="edge" d="M120 36 H163"/><text class="rel" x="122" y="30">MEMBER_OF</text>
+          <path class="edge" d="M275 36 H313"/><text class="rel" x="276" y="30">HAS_VERSION</text>
+          <path class="edge" d="M65 52 V128"/><text class="rel" x="70" y="95">OWNS</text>
+          <path class="edge" d="M120 146 H163"/><text class="rel" x="121" y="140">SUBMITTED</text>
+          <path class="edge" d="M285 146 H313"/><text class="rel" x="284" y="124">ASSERTED</text>
+          <path class="edge" d="M225 162 V238"/><text class="rel" x="230" y="205">RAISED</text>
+          <path class="edge" d="M374 240 V164"/><text class="rel" x="379" y="205">maps to</text>
+        </svg>
+      </div>
+      <ul class="facts">
+        <li class="d"><span>Knowledge nodes carry the device's own labels plus internal <code>bb_</code> properties: canonical id, optional stable key, and the version that last changed them.</span></li>
+        <li><span><code>System*</code> labels, <code>SYSTEM_*</code> relationship types and <code>bb_</code> properties are reserved. Clients cannot write them, and pulls strip them.</span></li>
+        <li><span>Unique constraints back the guarantees: one batch per <code>(deviceId, batchId)</code>, one node per canonical id, one mapping per device-local id.</span></li>
+        <li class="o"><span>Each <code>SYSTEM_ASSERTED</code> edge records which batch added or confirmed a fact, with its confidence and how it was matched. That provenance is what a future AI deduplication pass can build on.</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- Deployment -->
+  <section id="deploy">
+    <span class="eyebrow">Running it</span>
+    <h2>One container, clean shutdown</h2>
+    <div class="two">
+      <ul class="facts">
+        <li><span><code>docker compose up -d --build</code> starts the single <code>big-brain</code> service on port 8443 of every host interface. Phones connect to <code>https://&lt;LAN-IP&gt;:8443</code>.</span></li>
+        <li class="d"><span>Graph data lives in the named volume <code>relate-data</code>, mounted at <code>/data</code>. It survives restarts and rebuilds.</span></li>
+        <li class="o"><span>Certificates come from <code>./certs</code> (read-only) and the Firebase service account arrives as a Docker secret. Neither is in git or the build context.</span></li>
+      </ul>
+      <ol class="facts">
+        <li><span><b>SIGTERM.</b> <code>/ready</code> turns 503 and new requests are refused.</span></li>
+        <li><span><b>Finish.</b> In-flight HTTP requests complete.</span></li>
+        <li class="o"><span><b>Notify.</b> Pending FCM sends finish.</span></li>
+        <li class="d"><span><b>Drain.</b> The queue runs out, Relate checkpoints, the process exits 0 within the 40 s grace period.</span></li>
+      </ol>
+    </div>
+  </section>
+
+  <footer>Generated from the BigBrainServer source (commit d1ed182). See README.md for configuration and setup.</footer>
+</div>
+
+<script>
+(() => {
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* ---------- lifecycle stepper ---------- */
+  const STEPS = [
+    ['TLS handshake', 'Fastify (https option) · certs/server.crt', 'The phone connects to https://<LAN-IP>:8443 and checks the server certificate against the Big Brain root CA it has installed. Fastify terminates TLS itself; there is no proxy in front.'],
+    ['Request id and logging', 'app.ts · onRequest', 'Fastify assigns a request id (or takes x-request-id from the client). The logger redacts the Authorization header, push tokens and payloads before anything is written.'],
+    ['Authenticate', 'plugins/auth.ts · authenticate', 'The Bearer token is verified with firebase-admin (signature, audience, expiry, optionally revocation). Missing or invalid token: 401. Firebase unreachable: 503. The user id always comes from the token, never from the body.'],
+    ['Check membership', 'plugins/auth.ts · requireMember', 'AccessPolicy checks the uid, verified email or verified email domain against the allow-lists. Not allowed: 403.'],
+    ['Validate the body', 'plugins/validation.ts · schemas/sync.ts', 'Ajv validates the JSON body against the TypeBox schema without converting types, so "1815" and 1815 stay different. Too large or malformed: 400 or 413.'],
+    ['Route to the service', 'routes/sync.ts → SynchronisationService.push', 'The handler passes the verified identity and the body to the service. Reserved labels and properties are rejected before any database work.'],
+    ['Wait for the queue', 'services/queue.ts · SerialQueue.run', 'The operation joins the single queue. If too many operations are waiting, the request ends here with 503 QUEUE_FULL and Retry-After: 2.'],
+    ['One transaction', 'services/database.ts · write()', 'begin → ownership and idempotency → entity resolution → additive reconciliation → version bump → commit. Any error rolls everything back.'],
+    ['Respond', 'SyncResult', 'The client gets 200 with the new graphVersion, change statistics and the mapping from its local ids to central ids.'],
+    ['Signal other devices', 'services/notifications.ts · dispatch', 'After commit, a data-only GRAPH_UPDATED message with brainId and graphVersion goes to the brain’s other devices. No graph data ever travels in a notification.'],
+  ];
+  const list = document.getElementById('steps');
+  STEPS.forEach(([t], i) => {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.innerHTML = `<span class="n">${String(i + 1).padStart(2, '0')}</span><span></span>`;
+    b.lastChild.textContent = t;
+    b.addEventListener('click', () => { show(i); stop(); });
+    li.appendChild(b); list.appendChild(li);
+  });
+  let cur = 0, timer = null, playing = !reduce;
+  const playBtn = document.getElementById('play');
+  function show(i) {
+    cur = (i + STEPS.length) % STEPS.length;
+    const [t, w, body] = STEPS[cur];
+    document.getElementById('d-n').textContent = `Step ${cur + 1} of ${STEPS.length}`;
+    document.getElementById('d-title').textContent = t;
+    document.getElementById('d-where').textContent = w;
+    document.getElementById('d-body').textContent = body;
+    document.getElementById('bar').style.width = `${((cur + 1) / STEPS.length) * 100}%`;
+    list.querySelectorAll('button').forEach((b, j) => { if (j === cur) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); });
+  }
+  function start() { playing = true; playBtn.textContent = 'Pause'; clearInterval(timer); timer = setInterval(() => show(cur + 1), 4200); }
+  function stop() { playing = false; playBtn.textContent = 'Play'; clearInterval(timer); }
+  playBtn.addEventListener('click', () => (playing ? stop() : start()));
+  document.getElementById('prev').addEventListener('click', () => { stop(); show(cur - 1); });
+  document.getElementById('next').addEventListener('click', () => { stop(); show(cur + 1); });
+  show(0);
+  playing ? start() : stop();
+
+  /* ---------- pipeline highlight ---------- */
+  const stages = [...document.querySelectorAll('#pipeline .stage')];
+  if (!reduce) {
+    let s = 0;
+    setInterval(() => { stages.forEach((el, j) => el.classList.toggle('lit', j === s)); s = (s + 1) % stages.length; }, 1400);
+  } else stages[0].classList.add('lit');
+
+  /* ---------- queue simulation ---------- */
+  const lane = document.getElementById('lane');
+  const MAX = 6;
+  const waiting = []; let running = null;
+  let done = 0, rej = 0, maxRun = 0, seq = 0;
+  const pos = { wait: (k) => 9 + k * 8.2, run: 68.5, db: 86.5 };
+  const stat = () => {
+    document.getElementById('s-done').textContent = done;
+    document.getElementById('s-rej').textContent = rej;
+    document.getElementById('s-max').textContent = maxRun;
+  };
+  function place() {
+    waiting.forEach((j, k) => { j.el.style.left = pos.wait(waiting.length - 1 - k) + '%'; });
+    if (running) running.el.style.left = pos.run + '%';
+  }
+  function pump() {
+    if (running || !waiting.length) return;
+    running = waiting.shift(); maxRun = Math.max(maxRun, 1); place(); stat();
+    const dur = running.kind === 'w' ? 900 : 500;
+    setTimeout(() => {
+      running.el.style.left = pos.db + '%';
+      setTimeout(() => {
+        running.el.style.opacity = '0';
+        const el = running.el; setTimeout(() => el.remove(), 300);
+        running = null; done++; stat(); pump();
+      }, reduce ? 50 : 450);
+    }, reduce ? 50 : dur);
+  }
+  function arrive(kind) {
+    const el = document.createElement('div');
+    el.className = 'job ' + kind; el.textContent = kind === 'w' ? 'W' : 'R';
+    el.style.left = '-6%'; lane.appendChild(el);
+    void el.offsetWidth;
+    if (waiting.length >= MAX) {
+      el.classList.add('rej'); el.textContent = '503'; el.style.fontSize = '0.55rem';
+      el.style.left = '2%'; el.style.transform = 'translateY(-14px)';
+      setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, 900);
+      rej++; stat(); return;
+    }
+    waiting.push({ el, kind }); place(); pump();
+  }
+  function burst(n) { for (let i = 0; i < n; i++) setTimeout(() => arrive(Math.random() < 0.45 ? 'w' : 'r'), i * 90); }
+  document.getElementById('burst').addEventListener('click', () => burst(10));
+  // gentle ambient traffic so the lane is never empty at rest
+  burst(4);
+  if (!reduce) setInterval(() => { if (waiting.length < 3) arrive(Math.random() < 0.4 ? 'w' : 'r'); }, 1300);
+})();
+</script>
