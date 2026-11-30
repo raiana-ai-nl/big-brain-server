@@ -1,17 +1,18 @@
 import type { FastifyBaseLogger } from 'fastify';
-import type { AccessPolicy } from './access-policy.js';
 import type { DatabaseService } from './database.js';
 
-export const NOTIFICATION_EVENTS = ['GRAPH_UPDATED', 'SYNC_COMPLETED', 'SYNC_FAILED', 'KNOWLEDGE_REQUESTED'] as const;
+export const NOTIFICATION_EVENTS = ['MATCH_FOUND', 'MATCH_ACCEPTED'] as const;
 export type NotificationEvent = (typeof NOTIFICATION_EVENTS)[number];
 
 /**
- * A push is only a signal ("something changed, come and fetch it"). Values
- * must be identifiers/cursors, never knowledge content or personal data.
+ * A push is only a signal ("you have a match, come and fetch it"). Values
+ * must be identifiers, never knowledge content or personal data.
  */
 export interface PushPayload {
   event: NotificationEvent;
   data: Record<string, string>;
+  /** Fixed, impersonal text shown to the user; without it the push is silent. */
+  alert?: { title: string; body: string };
   collapseKey?: string;
 }
 
@@ -34,6 +35,8 @@ export interface DispatchSummary {
   delivered: number;
   failed: number;
   invalidTokensRemoved: number;
+  /** Devices whose push the transport accepted. */
+  deliveredDeviceIds: string[];
 }
 
 interface Target {
@@ -52,7 +55,6 @@ export class NotificationService {
   constructor(
     private readonly db: DatabaseService,
     private readonly transport: PushTransport,
-    private readonly access: AccessPolicy,
     private readonly log: FastifyBaseLogger,
   ) {}
 
@@ -69,27 +71,6 @@ export class NotificationService {
          RETURN d.deviceId AS deviceId, d.pushToken AS pushToken`,
         { ids: deviceIds },
       ),
-    );
-    return this.deliver(targets, payload);
-  }
-
-  /** Send to every active device of every currently authorised member of a brain. */
-  async sendToBrain(brainId: string, payload: PushPayload, options: { excludeDeviceId?: string } = {}): Promise<DispatchSummary> {
-    const rows = await this.db.read('notifications.targets.brain', (tx) =>
-      tx.query<{ deviceId: string; pushToken: string; uid: string; email: string | null; emailVerified: boolean | null }>(
-        `MATCH (:SystemBrain {brainId: $brainId})<-[:SYSTEM_MEMBER_OF]-(u:SystemUser)-[:SYSTEM_OWNS]->(d:Device)
-         WHERE d.active = true AND d.pushToken IS NOT NULL AND d.deviceId <> $exclude
-         RETURN d.deviceId AS deviceId, d.pushToken AS pushToken, u.uid AS uid, u.email AS email, u.emailVerified AS emailVerified`,
-        { brainId, exclude: options.excludeDeviceId ?? '' },
-      ),
-    );
-    const targets = rows.filter((r) =>
-      this.access.isAllowed({
-        uid: r.uid,
-        email: r.email ?? undefined,
-        emailVerified: r.emailVerified === true,
-        signInProvider: undefined,
-      }),
     );
     return this.deliver(targets, payload);
   }
@@ -126,7 +107,7 @@ export class NotificationService {
   }
 
   private async deliver(targets: Target[], payload: PushPayload): Promise<DispatchSummary> {
-    const summary: DispatchSummary = { attempted: targets.length, delivered: 0, failed: 0, invalidTokensRemoved: 0 };
+    const summary: DispatchSummary = { attempted: targets.length, delivered: 0, failed: 0, invalidTokensRemoved: 0, deliveredDeviceIds: [] };
     if (targets.length === 0) return summary;
     if (!this.transport.enabled) {
       summary.failed = targets.length;
@@ -139,9 +120,13 @@ export class NotificationService {
       payload,
     );
     const invalid: string[] = [];
+    const deviceByToken = new Map(targets.map((t) => [t.pushToken, t.deviceId]));
     for (const r of results) {
-      if (r.ok) summary.delivered++;
-      else {
+      if (r.ok) {
+        summary.delivered++;
+        const deviceId = deviceByToken.get(r.token);
+        if (deviceId) summary.deliveredDeviceIds.push(deviceId);
+      } else {
         summary.failed++;
         if (r.permanentFailure) invalid.push(r.token);
       }

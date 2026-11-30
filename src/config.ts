@@ -33,8 +33,6 @@ export interface AppConfig {
   sync: {
     maxNodesPerBatch: number;
     maxRelationshipsPerBatch: number;
-    /** Maximum number of graph versions returned by one pull page. */
-    pullMaxVersions: number;
   };
   /** Identifier of the central brain served by this instance. */
   brainId: string;
@@ -141,7 +139,6 @@ export function loadConfig(env: Env = process.env): AppConfig {
     sync: {
       maxNodesPerBatch: int(env, 'SYNC_MAX_NODES', 2000, 1, 100_000),
       maxRelationshipsPerBatch: int(env, 'SYNC_MAX_RELATIONSHIPS', 5000, 1, 100_000),
-      pullMaxVersions: int(env, 'SYNC_PULL_MAX_VERSIONS', 50, 1, 10_000),
     },
     brainId,
     access: {

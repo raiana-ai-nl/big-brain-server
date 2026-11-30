@@ -118,12 +118,9 @@ describe('device management', () => {
       ]);
     });
 
-    it('keeps Device nodes and REGISTERED links out of pulls and knowledge counts', async () => {
+    it('keeps Device nodes and REGISTERED links out of the knowledge counts', async () => {
       await registerDevice(ctx.app, 'alice', { deviceId: 'a1', personId: 'ada-lovelace' });
       await pushBatch('a1', 'b1');
-      const pulled = (await req('GET', '/api/v1/sync/pull?deviceId=a1&since=0', 'alice')).json();
-      expect(pulled.nodes.some((n: { labels: string[] }) => n.labels.includes('Device'))).toBe(false);
-      expect(pulled.relationships.some((r: { type: string }) => r.type === 'REGISTERED')).toBe(false);
       expect((await req('GET', '/api/v1/brain/status', 'alice')).json().knowledge).toEqual({ nodes: 2, relationships: 1 });
     });
 

@@ -104,45 +104,6 @@ export const SyncResult = Type.Object(
 );
 export type SyncResult = Static<typeof SyncResult>;
 
-export const PullQuery = Type.Object(
-  {
-    deviceId: Identifier,
-    since: Type.Integer({ minimum: 0, default: 0 }),
-    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 10_000 })),
-  },
-  { additionalProperties: false },
-);
-export type PullQuery = Static<typeof PullQuery>;
-
-export const PulledNode = Type.Object({
-  id: Type.String(),
-  labels: Type.Array(Type.String()),
-  properties: Type.Record(Type.String(), Type.Unknown()),
-  version: Type.Integer(),
-});
-export type PulledNode = Static<typeof PulledNode>;
-
-export const PulledRelationship = Type.Object({
-  id: Type.String(),
-  type: Type.String(),
-  startId: Type.String(),
-  endId: Type.String(),
-  properties: Type.Record(Type.String(), Type.Unknown()),
-  version: Type.Integer(),
-});
-export type PulledRelationship = Static<typeof PulledRelationship>;
-
-export const PullResponse = Type.Object({
-  since: Type.Integer(),
-  /** Pass this as `since` on the next pull. */
-  toVersion: Type.Integer(),
-  currentVersion: Type.Integer(),
-  hasMore: Type.Boolean(),
-  nodes: Type.Array(PulledNode),
-  relationships: Type.Array(PulledRelationship),
-});
-export type PullResponse = Static<typeof PullResponse>;
-
 export const BrainStatus = Type.Object({
   brainId: Type.String(),
   graphVersion: Type.Integer(),

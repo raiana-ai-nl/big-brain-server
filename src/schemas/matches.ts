@@ -1,0 +1,42 @@
+import { Type, type Static } from 'typebox';
+import { Identifier } from './common.js';
+
+export const MatchDecision = Type.Union([Type.Literal('PENDING'), Type.Literal('ACCEPTED'), Type.Literal('DECLINED')]);
+export type MatchDecision = Static<typeof MatchDecision>;
+
+/** The other person, revealed only once both people accepted. */
+export const MatchedPerson = Type.Object({
+  name: Type.Union([Type.String(), Type.Null()]),
+  headline: Type.Union([Type.String(), Type.Null()]),
+  skills: Type.Array(Type.String()),
+});
+
+/**
+ * A match as one of its two people sees it. `status` is ACCEPTED only when
+ * both accepted; the other person's decline is never shown (it stays PENDING).
+ */
+export const Match = Type.Object(
+  {
+    id: Type.String(),
+    status: MatchDecision,
+    myDecision: MatchDecision,
+    sharedSkills: Type.Array(Type.String()),
+    createdAt: Type.String(),
+    person: Type.Union([MatchedPerson, Type.Null()]),
+  },
+  { $id: 'Match' },
+);
+export type Match = Static<typeof Match>;
+
+export const MatchList = Type.Object({ matches: Type.Array(Type.Ref('Match')) });
+export const MatchParams = Type.Object({ id: Type.String({ minLength: 1, maxLength: 64 }) });
+
+export const MatchEvent = Type.Union([Type.Literal('MATCH_FOUND'), Type.Literal('MATCH_ACCEPTED')]);
+
+export const MatchReceivedBody = Type.Object({ deviceId: Identifier, event: MatchEvent }, { additionalProperties: false });
+export type MatchReceivedBody = Static<typeof MatchReceivedBody>;
+export const MatchReceived = Type.Object({ deviceId: Type.String(), event: MatchEvent, sentAt: Type.String(), receivedAt: Type.String() });
+export type MatchReceived = Static<typeof MatchReceived>;
+
+export const MatchDecisionBody = Type.Object({ accept: Type.Boolean() }, { additionalProperties: false });
+export type MatchDecisionBody = Static<typeof MatchDecisionBody>;

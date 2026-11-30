@@ -123,19 +123,22 @@ function createFcmTransport(app: App): PushTransport {
 }
 
 /**
- * Data-only "signal" messages: no knowledge content, just the event type and
- * cursor hints. iOS receives them as background (content-available) pushes.
+ * "Signal" messages: no knowledge content, just the event type and ids. With
+ * an alert the user sees fixed text; without one iOS gets a silent background push.
  */
 function toFcmMessage(token: string, payload: PushPayload): Message {
   return {
     token,
     data: { event: payload.event, ...payload.data },
+    ...(payload.alert ? { notification: payload.alert } : {}),
     android: {
       priority: 'high',
       ...(payload.collapseKey ? { collapseKey: payload.collapseKey } : {}),
     },
     apns: {
-      headers: { 'apns-push-type': 'background', 'apns-priority': '5' },
+      headers: payload.alert
+        ? { 'apns-push-type': 'alert', 'apns-priority': '10' }
+        : { 'apns-push-type': 'background', 'apns-priority': '5' },
       payload: { aps: { contentAvailable: true } },
     },
   };

@@ -1,22 +1,14 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../config.js';
-import { AppError, conflict, forbidden, validationFailed } from '../errors.js';
-import type {
-  BrainStatus,
-  PullQuery,
-  PullResponse,
-  PulledNode,
-  PulledRelationship,
-  SyncPushBody,
-  SyncResult,
-} from '../schemas/sync.js';
+import { AppError, forbidden, validationFailed } from '../errors.js';
+import type { BrainStatus, SyncPushBody, SyncResult } from '../schemas/sync.js';
 import type { VerifiedIdentity } from '../types/identity.js';
 import type { DatabaseService, Tx } from './database.js';
 import type { DeduplicationService } from './deduplication.js';
 import { linkDevicesToPerson, loadOwnedDevice } from './devices.js';
 import type { EntityResolver } from './entity-resolution.js';
-import type { NotificationService } from './notifications.js';
-import { INTERNAL_PROPERTY_PREFIX, ownerKey, publicProperties, type ReconciliationService } from './reconciliation.js';
+import type { MatchingService } from './matching.js';
+import { INTERNAL_PROPERTY_PREFIX, ownerKey, type ReconciliationService } from './reconciliation.js';
 
 const PROPERTY_KEY = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 // Device nodes and REGISTERED links are managed by the server, never sent by phones.
@@ -77,14 +69,14 @@ export class SynchronisationService {
     private readonly dedup: DeduplicationService,
     private readonly resolver: EntityResolver,
     private readonly reconciler: ReconciliationService,
-    private readonly notifications: NotificationService,
+    private readonly matching: MatchingService,
     private readonly config: Pick<AppConfig, 'brainId' | 'sync'>,
     private readonly log: FastifyBaseLogger,
   ) {}
 
   /**
    * Apply one batch. The response is produced only after the database
-   * commit; notifications are dispatched afterwards, outside the queue.
+   * commit; match notifications are dispatched afterwards, outside the queue.
    * Re-sending a batch is harmless: everything in it is already there, so nothing changes.
    */
   async push(identity: VerifiedIdentity, payload: SyncPushBody, log: FastifyBaseLogger = this.log): Promise<SyncResult> {
@@ -99,7 +91,7 @@ export class SynchronisationService {
       source: payload.source,
     };
 
-    const result = await this.db.write('sync.push', async (tx) => {
+    const { result, newMatches } = await this.db.write('sync.push', async (tx) => {
       await loadOwnedDevice(tx, identity.uid, payload.deviceId, { requireActive: true });
       await this.assertMember(tx, identity.uid);
 
@@ -123,6 +115,8 @@ export class SynchronisationService {
       );
       // This batch may have brought in the user's Person node.
       await linkDevicesToPerson(tx, identity.uid);
+      // Anyone who now shares a Skill with this person becomes a match.
+      const newMatches = await this.matching.findAndRecord(tx, identity.uid, now);
 
       const graphVersion = outcome.changed ? nextVersion : current.version;
       if (outcome.changed) {
@@ -147,78 +141,16 @@ export class SynchronisationService {
         stats: outcome.stats,
         committedAt: now,
       };
-      return syncResult;
+      return { result: syncResult, newMatches };
     });
 
     log.info(
-      { ...logCtx, graphVersion: result.graphVersion, changed: result.changed, stats: result.stats, durationMs: Date.now() - started },
+      { ...logCtx, graphVersion: result.graphVersion, changed: result.changed, stats: result.stats, newMatches: newMatches.length, durationMs: Date.now() - started },
       'Sync batch committed',
     );
 
-    if (result.changed) {
-      const graphVersion = String(result.graphVersion);
-      this.notifications.dispatch('GRAPH_UPDATED', () =>
-        this.notifications.sendToBrain(
-          brainId,
-          { event: 'GRAPH_UPDATED', data: { brainId, graphVersion }, collapseKey: 'graph-updated' },
-          { excludeDeviceId: payload.deviceId },
-        ),
-      );
-    }
+    for (const matchId of newMatches) this.matching.dispatch(matchId, 'MATCH_FOUND');
     return result;
-  }
-
-  /** Changes with since < version <= toVersion, whole versions at a time. */
-  async pull(identity: VerifiedIdentity, query: PullQuery): Promise<PullResponse> {
-    const brainId = this.config.brainId;
-    const maxVersions = Math.min(query.limit ?? this.config.sync.pullMaxVersions, this.config.sync.pullMaxVersions);
-    return this.db.write('sync.pull', async (tx) => {
-      await loadOwnedDevice(tx, identity.uid, query.deviceId, { requireActive: true });
-      await this.assertMember(tx, identity.uid);
-      const { version: current } = await readGraphVersion(tx, brainId);
-      if (query.since > current) {
-        throw conflict('Cursor is ahead of the central graph version; pull again from since=0', {
-          since: query.since,
-          currentVersion: current,
-        });
-      }
-      const to = Math.min(current, query.since + maxVersions);
-      const params = { since: query.since, to };
-
-      const nodeRows = await tx.query<{ labels: string[]; props: Record<string, unknown> }>(
-        `MATCH (n:Knowledge) WHERE n.bb_version > $since AND n.bb_version <= $to
-         RETURN labels(n) AS labels, properties(n) AS props
-         ORDER BY n.bb_version, n.bb_id`,
-        params,
-      );
-      const relRows = await tx.query<{ type: string; props: Record<string, unknown>; startId: string; endId: string }>(
-        `MATCH (a:Knowledge)-[r]->(b:Knowledge) WHERE r.bb_version > $since AND r.bb_version <= $to
-         RETURN type(r) AS type, properties(r) AS props, a.bb_id AS startId, b.bb_id AS endId
-         ORDER BY r.bb_version, r.bb_id`,
-        params,
-      );
-      await tx.query('MATCH (d:Device {deviceId: $deviceId}) SET d.lastPulledVersion = $to, d.lastSeenAt = $now', {
-        deviceId: query.deviceId,
-        to,
-        now: new Date().toISOString(),
-      });
-
-      const nodes: PulledNode[] = nodeRows.map((r) => ({
-        id: String(r.props.bb_id),
-        labels: r.labels.filter((l) => l !== 'Knowledge'),
-        properties: publicProperties(r.props),
-        version: Number(r.props.bb_version),
-      }));
-      const relationships: PulledRelationship[] = relRows.map((r) => ({
-        id: String(r.props.bb_id),
-        type: r.type,
-        startId: r.startId,
-        endId: r.endId,
-        properties: publicProperties(r.props),
-        version: Number(r.props.bb_version),
-      }));
-      return { since: query.since, toVersion: to, currentVersion: current, hasMore: to < current, nodes, relationships };
-    });
   }
 
   async brainStatus(identity: VerifiedIdentity): Promise<BrainStatus> {

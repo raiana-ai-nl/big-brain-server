@@ -322,7 +322,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
         </div>
       </div>
       <div class="legend">
-        <span style="--c: var(--accent)">read (status, pull, list)</span>
+        <span style="--c: var(--accent)">read (status, matches, list)</span>
         <span style="--c: var(--accent-2)">write (register, push)</span>
       </div>
     </div>
@@ -340,8 +340,9 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
       <div class="stage"><span class="k">resolution</span><h3>Entity resolver</h3><p>A node's id from the phone is its Big Brain id: the same id from any phone is one node.</p></div>
       <div class="stage"><span class="k">reconciliation</span><h3>Additive apply</h3><p>Create new nodes and relationships, add missing properties, record conflicts as <code>SystemFactConflict</code>. A node whose content hash matches the stored one is skipped.</p></div>
       <div class="stage"><span class="k">ownership</span><h3>Owners &amp; hashes</h3><p>Every node and relationship in the push gains this account's owner hash in <code>bb_owners</code>; changed nodes get a new <code>bb_hash</code>.</p></div>
+      <div class="stage"><span class="k">matching</span><h3>Find matches</h3><p>Other accounts whose Person shares a Skill with the pusher's get one <code>SystemMatch</code> per pair.</p></div>
       <div class="stage"><span class="k">versioning</span><h3>Version bump</h3><p>If anything changed, the graph version goes up by exactly one. Re-sending a push changes nothing.</p></div>
-      <div class="stage"><span class="k">after commit</span><h3>Signal devices</h3><p><code>GRAPH_UPDATED</code> goes to the brain's other devices via FCM, outside the transaction.</p></div>
+      <div class="stage"><span class="k">after commit</span><h3>Notify matches</h3><p>For each new match, <code>MATCH_FOUND</code> goes to both people's devices via FCM, outside the transaction.</p></div>
     </div>
   </section>
 
@@ -373,7 +374,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
         <div class="cards">
           <div class="card"><span class="file">routes/health.ts</span><h3>Liveness &amp; readiness</h3><p>/health always answers; /ready reports database, queue and shutdown state.</p></div>
           <div class="card"><span class="file">routes/devices.ts</span><h3>Device endpoints</h3><p>Register, list, get, update, push token, deactivate.</p></div>
-          <div class="card"><span class="file">routes/sync.ts · brain.ts</span><h3>Sync &amp; status</h3><p>Push, cursor pull, and the brain summary.</p></div>
+          <div class="card"><span class="file">routes/sync.ts · brain.ts</span><h3>Sync &amp; status</h3><p>Push, the brain summary, and matches (list, received, decision).</p></div>
           <div class="card"><span class="file">schemas/*.ts</span><h3>TypeBox schemas</h3><p>One definition gives TypeScript types, runtime validation and the OpenAPI document.</p></div>
         </div>
       </div>
@@ -381,7 +382,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
         <h3>Domain services<small>src/services/</small></h3>
         <div class="cards">
           <div class="card"><span class="file">devices.ts</span><h3>DeviceService</h3><p>Ownership rules, registration and reactivation, moves a push token away from any other device.</p></div>
-          <div class="card"><span class="file">synchronisation.ts</span><h3>SynchronisationService</h3><p>Push, cursor pull, brain status. Owns the transaction and the graph version.</p></div>
+          <div class="card"><span class="file">synchronisation.ts</span><h3>SynchronisationService</h3><p>Push and brain status. Owns the transaction and the graph version. The merged graph is never sent back to phones.</p></div>
           <div class="card"><span class="file">entity-resolution.ts</span><h3>EntityResolver</h3><p>Same id, same node. Pluggable matching rules (none yet) can map a node onto another one: the extension point for future AI matching.</p></div>
           <div class="card"><span class="file">reconciliation.ts</span><h3>Reconciliation</h3><p>Additive apply with a pluggable ConflictPolicy (default: keep existing and record the conflict).</p></div>
           <div class="card"><span class="file">deduplication.ts</span><h3>Exact deduplication</h3><p>Canonical JSON and SHA-256: duplicate relationships in a push, content hashes and owner hashes.</p></div>
@@ -458,8 +459,8 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
       </div>
       <ul class="facts">
         <li class="d"><span>Knowledge nodes keep the phones' own ids, labels and properties, plus internal <code>bb_</code> properties: the id, the owners (one hash per account that sent it), a content hash and the version that last changed them.</span></li>
-        <li><span>Each user's devices hang off their <code>Person</code> node with <code>REGISTERED</code>, once that node is in the brain. <code>Device</code> nodes are never pulled.</span></li>
-        <li><span><code>System*</code> labels, <code>SYSTEM_*</code> relationship types, <code>Device</code>, <code>REGISTERED</code> and <code>bb_</code> properties are reserved. Clients cannot write them, and pulls strip them.</span></li>
+        <li><span>Each user's devices hang off their <code>Person</code> node with <code>REGISTERED</code>, once that node is in the brain. <code>Device</code> nodes never leave the server.</span></li>
+        <li><span><code>System*</code> labels, <code>SYSTEM_*</code> relationship types, <code>Device</code>, <code>REGISTERED</code> and <code>bb_</code> properties are reserved. Clients cannot write them, and no response includes them.</span></li>
         <li><span>Unique constraints back the guarantees: one node per id, one device per <code>deviceId</code>.</span></li>
         <li class="o"><span><code>bb_owners</code> is the only record of who sent what. A revoke removes that account from it and deletes whatever is left with no owner. <code>bb_hash</code> lets the merge skip a node it already has.</span></li>
       </ul>
@@ -503,7 +504,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     ['Wait for the queue', 'services/queue.ts · SerialQueue.run', 'The operation joins the single queue. If too many operations are waiting, the request ends here with 503 QUEUE_FULL and Retry-After: 2.'],
     ['One transaction', 'services/database.ts · write()', 'begin → ownership → entity resolution → additive reconciliation with owners and hashes → version bump → commit. Any error rolls everything back.'],
     ['Respond', 'SyncResult', 'The client gets 200 with the new graphVersion, change statistics and the mapping from its local ids to central ids.'],
-    ['Signal other devices', 'services/notifications.ts · dispatch', 'After commit, a data-only GRAPH_UPDATED message with brainId and graphVersion goes to the brain’s other devices. No graph data ever travels in a notification.'],
+    ['Notify matches', 'services/matching.ts · dispatch', 'After commit, MATCH_FOUND with only a match id goes to both people\u2019s devices, and the server records which devices it was sent to. No graph data ever travels through FCM.'],
   ];
   const list = document.getElementById('steps');
   STEPS.forEach(([t], i) => {

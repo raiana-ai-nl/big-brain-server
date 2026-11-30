@@ -84,7 +84,7 @@ describe('reconciliation helpers', () => {
 });
 
 describe('validatePushPayload', () => {
-  const limits = { maxNodesPerBatch: 10, maxRelationshipsPerBatch: 10, pullMaxVersions: 10 };
+  const limits = { maxNodesPerBatch: 10, maxRelationshipsPerBatch: 10 };
   const payload = (over: Partial<SyncPushBody>): SyncPushBody => ({
     deviceId: 'd', batchId: 'b', sequence: 0, timestamp: '2026-01-01T00:00:00Z', nodes: [], relationships: [], ...over,
   });

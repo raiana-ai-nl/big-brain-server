@@ -62,7 +62,6 @@ export const Device = Type.Object(
     pushTokenUpdatedAt: NullableString,
     lastSequence: NullableInt,
     lastPushedVersion: NullableInt,
-    lastPulledVersion: NullableInt,
   },
   { $id: 'Device' },
 );

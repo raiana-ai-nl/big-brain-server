@@ -4,6 +4,7 @@ import path from 'node:path';
 import { buildApp, type App } from '../../src/app.js';
 import { loadConfig, type AppConfig } from '../../src/config.js';
 import type { PushDeliveryResult, PushPayload, PushTransport } from '../../src/services/notifications.js';
+import { publicProperties } from '../../src/services/reconciliation.js';
 import { InvalidTokenError, type IdentityVerifier, type VerifiedIdentity } from '../../src/types/identity.js';
 
 export const USERS = {
@@ -106,4 +107,30 @@ export function batch(deviceId: string, batchId: string, overrides: Record<strin
     source: { app: 'test-suite' },
     ...overrides,
   };
+}
+
+/** A person with skills, the way the app's LinkedIn graph sends them. */
+export function personBatch(deviceId: string, batchId: string, person: { id: string; name: string; skills: string[] }) {
+  const skillId = (skill: string) => `Skill:${skill.toLowerCase()}`;
+  return {
+    deviceId,
+    batchId,
+    sequence: 1,
+    timestamp: '2026-11-28T12:00:00Z',
+    nodes: [
+      { id: person.id, labels: ['Person'], properties: { name: person.name, headline: `${person.name}'s headline` } },
+      ...person.skills.map((skill) => ({ id: skillId(skill), labels: ['Skill'], properties: { name: skill, key: skill.toLowerCase() } })),
+    ],
+    relationships: person.skills.map((skill) => ({ type: 'HAS_SKILL', from: person.id, to: skillId(skill) })),
+  };
+}
+
+/** Stored knowledge nodes as the phones sent them (no Knowledge label, no bb_* fields). */
+export async function storedNodes(app: App) {
+  const rows = await app.services.db.read('test.nodes', (tx) =>
+    tx.query<{ id: string; labels: string[]; props: Record<string, unknown> }>(
+      'MATCH (n:Knowledge) RETURN n.bb_id AS id, labels(n) AS labels, properties(n) AS props ORDER BY id',
+    ),
+  );
+  return rows.map((r) => ({ id: r.id, labels: r.labels.filter((l) => l !== 'Knowledge'), properties: publicProperties(r.props) }));
 }

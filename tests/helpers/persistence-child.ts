@@ -4,7 +4,7 @@
  *   write <dbPath>  -> register a device, push one batch, close gracefully
  *   read  <dbPath>  -> print brain status + devices as JSON
  */
-import { auth, batch, createTestApp, registerDevice } from './app.js';
+import { auth, batch, createTestApp, registerDevice, storedNodes } from './app.js';
 
 const [mode, dbPath] = process.argv.slice(2);
 const ctx = await createTestApp({ dbPath: dbPath! });
@@ -15,7 +15,6 @@ if (mode === 'write') {
 } else {
   const status = await ctx.app.inject({ method: 'GET', url: '/api/v1/brain/status', headers: auth('alice') });
   const again = await ctx.app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: auth('alice'), payload: batch('persist-dev', 'b1') });
-  const pull = await ctx.app.inject({ method: 'GET', url: '/api/v1/sync/pull?deviceId=persist-dev&since=0', headers: auth('alice') });
-  process.stdout.write(JSON.stringify({ status: status.json(), again: again.json(), pull: pull.json() }));
+  process.stdout.write(JSON.stringify({ status: status.json(), again: again.json(), nodes: await storedNodes(ctx.app) }));
 }
 await ctx.app.close();
