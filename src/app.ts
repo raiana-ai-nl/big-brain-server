@@ -9,6 +9,7 @@ import authPlugin from './plugins/auth.js';
 import { registerSwagger } from './plugins/swagger.js';
 import { installValidators } from './plugins/validation.js';
 import { brainRoutes } from './routes/brain.js';
+import { debugKgRoutes } from './routes/debug-kg.js';
 import { deviceRoutes } from './routes/devices.js';
 import { healthRoutes } from './routes/health.js';
 import { matchRoutes } from './routes/matches.js';
@@ -184,6 +185,10 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   await registerSwagger(app, config.apiDocsEnabled);
   await app.register(authPlugin, { verifier, access });
   await app.register(healthRoutes, { db, queue, notifications, isShuttingDown: () => shuttingDown });
+  if (config.debugKgViewEnabled) {
+    log.warn('ENABLE_DEBUG_KG_VIEW is on: the entire knowledge graph is served UNAUTHENTICATED at /debug/kg. Disable it in production.');
+    await app.register(debugKgRoutes, { db });
+  }
   await app.register(
     async (api) => {
       api.addHook('onRequest', api.requireMember);

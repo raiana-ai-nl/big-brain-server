@@ -44,6 +44,11 @@ export interface AppConfig {
   };
   /** Expose Swagger UI at /docs. Defaults to true only in development. */
   apiDocsEnabled: boolean;
+  /**
+   * Serve the unauthenticated knowledge-graph debug view at /debug/kg
+   * (ENABLE_DEBUG_KG_VIEW). It exposes the entire graph: keep it off in production.
+   */
+  debugKgViewEnabled: boolean;
   /** Upper bound for graceful shutdown before the process force-exits, in ms. */
   shutdownTimeoutMs: number;
 }
@@ -148,6 +153,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
       requireEmailVerified: bool(env, 'REQUIRE_EMAIL_VERIFIED', false),
     },
     apiDocsEnabled: bool(env, 'API_DOCS_ENABLED', nodeEnv === 'development'),
+    debugKgViewEnabled: bool(env, 'ENABLE_DEBUG_KG_VIEW', false),
     shutdownTimeoutMs: int(env, 'SHUTDOWN_TIMEOUT_MS', 25_000, 1000, 600_000),
   };
 }

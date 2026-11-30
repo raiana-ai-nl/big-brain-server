@@ -285,6 +285,8 @@ Set `TLS_ENABLED=false` in `.env` for plain HTTP during development, or keep TLS
 
 API docs: set `API_DOCS_ENABLED=true` (the default when `NODE_ENV=development`) and open `/docs`; the OpenAPI JSON is at `/docs/json`. Docs are off in the Docker deployment.
 
+Knowledge-graph debug view: set `ENABLE_DEBUG_KG_VIEW=true` (default `false`) and open `/debug/kg` in a browser. The server exports every node and relationship (`/debug/kg/graph.json`, push tokens redacted); the page loads them into an in-memory [Relate WebAssembly](https://www.npmjs.com/package/@relate/relate-wasm) database and runs your Cypher there, rendering the result with Cytoscape. The view has **no authentication** and shows all users and devices: keep it off in production.
+
 ## API
 
 All `/api/v1` routes need `Authorization: Bearer <Firebase ID token>`. Errors always look like:
