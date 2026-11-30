@@ -71,7 +71,6 @@ describe('authentication and authorisation', () => {
     ['PUT', '/api/v1/devices/x/push-token'],
     ['DELETE', '/api/v1/devices/x'],
     ['POST', '/api/v1/sync/push'],
-    ['GET', '/api/v1/sync/status/b1?deviceId=x'],
     ['GET', '/api/v1/sync/pull?deviceId=x'],
     ['GET', '/api/v1/brain/status'],
   ] as const;

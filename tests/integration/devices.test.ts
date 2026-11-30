@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { auth, createTestApp, registerDevice, type TestContext } from '../helpers/app.js';
+import { auth, batch, createTestApp, registerDevice, type TestContext } from '../helpers/app.js';
 
 const TOKEN_A = 'fcm-token-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const TOKEN_B = 'fcm-token-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -93,5 +93,52 @@ describe('device management', () => {
     const re = await req('POST', '/api/v1/devices/register', 'alice', { deviceId: 'a1', name: 'back', platform: 'ios' });
     expect(re.statusCode).toBe(200);
     expect(re.json()).toMatchObject({ active: true, deactivatedAt: null });
+  });
+
+  describe('(:Person)-[:REGISTERED]->(:Device)', () => {
+    const registeredLinks = () =>
+      ctx.app.services.db.read('test.links', (tx) =>
+        tx.query<{ person: string; device: string }>(
+          'MATCH (p)-[:REGISTERED]->(d:Device) RETURN p.bb_id AS person, d.deviceId AS device ORDER BY device',
+        ),
+      );
+    const pushBatch = (deviceId: string, batchId: string, overrides: Record<string, unknown> = {}) =>
+      ctx.app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: auth('alice'), payload: batch(deviceId, batchId, overrides) });
+
+    it('links once the Person node arrives, and links later devices straight away', async () => {
+      await registerDevice(ctx.app, 'alice', { deviceId: 'a1', personId: 'ada-lovelace' });
+      expect(await registeredLinks()).toEqual([]);
+      expect((await pushBatch('a1', 'b1')).statusCode).toBe(200);
+      expect(await registeredLinks()).toEqual([{ person: 'ada-lovelace', device: 'a1' }]);
+
+      await registerDevice(ctx.app, 'alice', { deviceId: 'a2' });
+      expect(await registeredLinks()).toEqual([
+        { person: 'ada-lovelace', device: 'a1' },
+        { person: 'ada-lovelace', device: 'a2' },
+      ]);
+    });
+
+    it('keeps Device nodes and REGISTERED links out of pulls and knowledge counts', async () => {
+      await registerDevice(ctx.app, 'alice', { deviceId: 'a1', personId: 'ada-lovelace' });
+      await pushBatch('a1', 'b1');
+      const pulled = (await req('GET', '/api/v1/sync/pull?deviceId=a1&since=0', 'alice')).json();
+      expect(pulled.nodes.some((n: { labels: string[] }) => n.labels.includes('Device'))).toBe(false);
+      expect(pulled.relationships.some((r: { type: string }) => r.type === 'REGISTERED')).toBe(false);
+      expect((await req('GET', '/api/v1/brain/status', 'alice')).json().knowledge).toEqual({ nodes: 2, relationships: 1 });
+    });
+
+    it('refuses a Person id that another account already claimed', async () => {
+      await registerDevice(ctx.app, 'alice', { deviceId: 'a1', personId: 'ada-lovelace' });
+      const res = await req('POST', '/api/v1/devices/register', 'bob', { deviceId: 'b1', name: 'x', platform: 'ios', personId: 'ada-lovelace' });
+      expect(res.statusCode).toBe(409);
+    });
+
+    it('moves the devices when the Person id changes', async () => {
+      await registerDevice(ctx.app, 'alice', { deviceId: 'a1', personId: 'ada-lovelace' });
+      await pushBatch('a1', 'b1');
+      await pushBatch('a1', 'b2', { sequence: 2, nodes: [{ id: 'ada-2', labels: ['Person'] }], relationships: [] });
+      await registerDevice(ctx.app, 'alice', { deviceId: 'a1', personId: 'ada-2' });
+      expect(await registeredLinks()).toEqual([{ person: 'ada-2', device: 'a1' }]);
+    });
   });
 });

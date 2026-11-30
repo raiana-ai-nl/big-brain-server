@@ -1,18 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import type { PropertyValue, SyncStats } from '../schemas/sync.js';
 import type { Params, Tx } from './database.js';
-import { localMappingKey, type Resolution } from './entity-resolution.js';
+import { canonicalJson, sha256 } from './deduplication.js';
+import type { Resolution } from './entity-resolution.js';
 
 /** Prefix of internal metadata properties on knowledge nodes/relationships (never returned to clients). */
 export const INTERNAL_PROPERTY_PREFIX = 'bb_';
 
 export interface FactConflict {
-  entityKind: 'node' | 'relationship' | 'identity';
+  entityKind: 'node' | 'relationship';
   entityId: string;
   property: string;
   existingValue: unknown;
   incomingValue: unknown;
-  localId: string | null;
   resolution: 'KEPT_EXISTING' | 'REPLACED';
 }
 
@@ -36,7 +36,8 @@ export interface ReconciliationContext {
   tx: Tx;
   brainId: string;
   deviceId: string;
-  batchKey: string;
+  /** The pushing account as it appears in bb_owners (see ownerKey). */
+  owner: string;
   /** Graph version that changed entities will carry if the batch commits with changes. */
   version: number;
   now: string;
@@ -47,7 +48,6 @@ export interface ReconciliationOutcome {
   stats: SyncStats;
   changed: boolean;
   conflicts: FactConflict[];
-  idMappings: Array<{ localId: string; id: string }>;
 }
 
 export interface ReconciliationService {
@@ -79,13 +79,28 @@ export function publicProperties(props: Props): Props {
   return out;
 }
 
+const plain = (v: unknown): unknown => (typeof v === 'bigint' ? Number(v) : Array.isArray(v) ? v.map(plain) : v);
+
+/** Fingerprint of a node's content: its own labels and properties in any order (Knowledge and bb_* left out). */
+export function contentHash(labels: Iterable<string>, props: Props): string {
+  const own = [...new Set(labels)].filter((l) => l !== 'Knowledge').sort();
+  const values = Object.fromEntries(Object.entries(publicProperties(props)).map(([k, v]) => [k, plain(v)]));
+  return sha256(canonicalJson({ labels: own, properties: values }));
+}
+
+/** How an account appears in bb_owners: a hash, so login ids never sit on the data. */
+export function ownerKey(uid: string): string {
+  return sha256(`owner\u0000${uid}`).slice(0, 16);
+}
+
 /**
  * Additive graph reconciliation:
  *  - new entities are created with all their labels/properties,
  *  - existing entities gain missing labels and properties,
  *  - differing values are contradictions handled by the ConflictPolicy,
  *  - relationships are deduplicated on (start, type, end),
- *  - provenance (batch -> entity) and local-id mappings are recorded.
+ *  - every node and relationship lists the accounts that sent it in bb_owners,
+ *  - every node carries bb_hash; an incoming node with the stored hash is skipped.
  * Runs inside the caller's transaction; performs no external I/O.
  */
 export class AdditiveReconciliationService implements ReconciliationService {
@@ -105,9 +120,7 @@ export class AdditiveReconciliationService implements ReconciliationService {
     };
 
     // ---- Nodes -----------------------------------------------------------
-    const nodeWork = new Map<string, EntityWork & { keyNamespace?: string; keyId?: string }>();
-    const provenance: Array<{ id: string; localId: string; effect: string; confidence: number | null; matchedBy: string | null }> = [];
-    const mappings: Array<{ key: string; localId: string; canonicalId: string }> = [];
+    const nodeWork = new Map<string, EntityWork & { maxConfidence: number | null }>();
 
     for (const r of resolution.nodes) {
       let w = nodeWork.get(r.canonicalId);
@@ -120,79 +133,68 @@ export class AdditiveReconciliationService implements ReconciliationService {
           addLabels: new Set(),
           created: false,
           touched: false,
-          ...(r.node.key ? { keyNamespace: r.node.key.namespace, keyId: r.node.key.id } : {}),
+          maxConfidence: null,
         };
         nodeWork.set(r.canonicalId, w);
       }
+      if (r.node.confidence !== undefined) w.maxConfidence = Math.max(w.maxConfidence ?? 0, r.node.confidence);
       const createsEntity = !w.existed && !w.created;
+      // Same fingerprint as the stored node: nothing to add and nothing to contradict.
+      const sameAsStored =
+        w.existed && !w.touched && w.props.bb_hash === contentHash(r.node.labels, r.node.properties ?? {});
       let changed = false;
-      for (const label of r.node.labels) {
-        if (!w.labels.has(label)) {
-          w.labels.add(label);
-          if (w.existed) w.addLabels.add(label);
-          changed = true;
+      if (!sameAsStored) {
+        for (const label of r.node.labels) {
+          if (!w.labels.has(label)) {
+            w.labels.add(label);
+            if (w.existed) w.addLabels.add(label);
+            changed = true;
+          }
         }
-      }
-      changed =
-        this.mergeProperties(w, r.node.properties ?? {}, 'node', r.canonicalId, r.node.localId, r.node.confidence, conflicts) || changed;
-
-      if (r.remappedFrom) {
-        conflicts.push({
-          entityKind: 'identity',
-          entityId: r.canonicalId,
-          property: 'localId',
-          existingValue: r.remappedFrom,
-          incomingValue: r.canonicalId,
-          localId: r.node.localId,
-          resolution: 'REPLACED',
-        });
+        changed = this.mergeProperties(w, r.node.properties ?? {}, 'node', r.canonicalId, r.node.confidence, conflicts) || changed;
       }
 
-      let effect: string;
       if (createsEntity) {
         w.created = true;
-        effect = 'created';
         stats.nodesCreated++;
       } else if (changed) {
         w.touched = true;
-        effect = 'merged';
         stats.nodesMerged++;
       } else {
-        effect = 'unchanged';
         stats.nodesUnchanged++;
       }
-      provenance.push({
-        id: r.canonicalId,
-        localId: r.node.localId,
-        effect,
-        confidence: r.node.confidence ?? null,
-        matchedBy: r.match?.matchedBy ?? null,
-      });
-      mappings.push({ key: localMappingKey(ctx.deviceId, 'n', r.node.localId), localId: r.node.localId, canonicalId: r.canonicalId });
     }
 
     const nodeCreates: Params[] = [];
     const nodeUpdates: Params[] = [];
+    const nodesOwned: string[] = [];
     for (const [id, w] of nodeWork) {
       if (w.created) {
         const props: Props = {
           ...w.props,
           bb_id: id,
+          bb_hash: contentHash(w.labels, w.props),
+          bb_owners: [ctx.owner],
           bb_version: ctx.version,
           bb_createdVersion: ctx.version,
           bb_createdAt: ctx.now,
           bb_updatedAt: ctx.now,
         };
-        if (w.keyNamespace) {
-          props.bb_keyNamespace = w.keyNamespace;
-          props.bb_keyId = w.keyId;
-        }
+        if (w.maxConfidence !== null) props.bb_maxConfidence = w.maxConfidence;
         nodeCreates.push({ labels: [...w.labels], props: props as Params });
-      } else if (w.touched) {
+        continue;
+      }
+      nodesOwned.push(id);
+      if (w.touched) {
         nodeUpdates.push({
           id,
           labels: [...w.addLabels],
-          props: { ...w.addProps, bb_version: ctx.version, bb_updatedAt: ctx.now } as Params,
+          props: {
+            ...w.addProps,
+            bb_hash: contentHash(w.labels, w.props),
+            bb_version: ctx.version,
+            bb_updatedAt: ctx.now,
+          } as Params,
         });
       }
     }
@@ -207,11 +209,18 @@ export class AdditiveReconciliationService implements ReconciliationService {
         { rows: nodeUpdates },
       );
     }
+    // Ownership is bookkeeping: it does not change what phones see, so it does not bump bb_version.
+    if (nodesOwned.length > 0) {
+      await tx.query(
+        `UNWIND $ids AS id MATCH (n:Knowledge {bb_id: id}) WHERE NOT $owner IN coalesce(n.bb_owners, [])
+         SET n.bb_owners = coalesce(n.bb_owners, []) + $owner`,
+        { ids: nodesOwned, owner: ctx.owner },
+      );
+    }
 
     // ---- Relationships ---------------------------------------------------
     const existingRels = await this.loadRelationships(tx, resolution);
     const relWork = new Map<string, EntityWork & { startId: string; endId: string; type: string; maxConfidence: number | null }>();
-    const relMappings: Array<{ key: string; localId: string; canonicalId: string }> = [];
 
     for (const r of resolution.relationships) {
       let w = relWork.get(r.canonicalId);
@@ -234,15 +243,7 @@ export class AdditiveReconciliationService implements ReconciliationService {
       }
       if (r.rel.confidence !== undefined) w.maxConfidence = Math.max(w.maxConfidence ?? 0, r.rel.confidence);
       const createsEntity = !w.existed && !w.created;
-      const changed = this.mergeProperties(
-        w,
-        r.rel.properties ?? {},
-        'relationship',
-        r.canonicalId,
-        r.rel.localId ?? null,
-        r.rel.confidence,
-        conflicts,
-      );
+      const changed = this.mergeProperties(w, r.rel.properties ?? {}, 'relationship', r.canonicalId, r.rel.confidence, conflicts);
       if (createsEntity) {
         w.created = true;
         stats.relationshipsCreated++;
@@ -252,29 +253,29 @@ export class AdditiveReconciliationService implements ReconciliationService {
       } else {
         stats.relationshipsUnchanged++;
       }
-      if (r.rel.localId) {
-        relMappings.push({ key: localMappingKey(ctx.deviceId, 'r', r.rel.localId), localId: r.rel.localId, canonicalId: r.canonicalId });
-      }
     }
 
     const relCreates: Params[] = [];
     const relUpdates: Params[] = [];
+    const relsOwned: Params[] = [];
     for (const [id, w] of relWork) {
       if (w.created) {
         const props: Props = {
           ...w.props,
           bb_id: id,
+          bb_owners: [ctx.owner],
           bb_version: ctx.version,
           bb_createdVersion: ctx.version,
           bb_createdAt: ctx.now,
           bb_updatedAt: ctx.now,
-          bb_sources: [ctx.batchKey],
         };
         if (w.maxConfidence !== null) props.bb_maxConfidence = w.maxConfidence;
         relCreates.push({ s: w.startId, e: w.endId, type: w.type, props: props as Params });
-      } else {
-        // Existing relationship: always record provenance; bump version only if it changed.
-        const props: Props = w.touched ? { ...w.addProps, bb_version: ctx.version, bb_updatedAt: ctx.now } : {};
+        continue;
+      }
+      relsOwned.push({ s: w.startId, e: w.endId, id });
+      if (w.touched) {
+        const props: Props = { ...w.addProps, bb_version: ctx.version, bb_updatedAt: ctx.now };
         relUpdates.push({ s: w.startId, e: w.endId, id, props: props as Params });
       }
     }
@@ -290,47 +291,33 @@ export class AdditiveReconciliationService implements ReconciliationService {
       await tx.query(
         `UNWIND $rows AS row
          MATCH (a:Knowledge {bb_id: row.s})-[r]->(b:Knowledge {bb_id: row.e}) WHERE r.bb_id = row.id
-         SET r += row.props
-         SET r.bb_sources = CASE WHEN $batchKey IN coalesce(r.bb_sources, []) THEN r.bb_sources
-                                 ELSE coalesce(r.bb_sources, []) + $batchKey END`,
-        { rows: relUpdates, batchKey: ctx.batchKey },
+         SET r += row.props`,
+        { rows: relUpdates },
+      );
+    }
+    if (relsOwned.length > 0) {
+      await tx.query(
+        `UNWIND $rows AS row
+         MATCH (a:Knowledge {bb_id: row.s})-[r]->(b:Knowledge {bb_id: row.e})
+         WHERE r.bb_id = row.id AND NOT $owner IN coalesce(r.bb_owners, [])
+         SET r.bb_owners = coalesce(r.bb_owners, []) + $owner`,
+        { rows: relsOwned, owner: ctx.owner },
       );
     }
 
-    // ---- Local id mappings, provenance, conflicts -------------------------
-    const allMappings = [
-      ...mappings.map((m) => ({ ...m, kind: 'n' })),
-      ...relMappings.map((m) => ({ ...m, kind: 'r' })),
-    ];
-    if (allMappings.length > 0) {
-      await tx.query(
-        `UNWIND $rows AS row
-         MERGE (m:SystemLocalId {key: row.key})
-           ON CREATE SET m.deviceId = $deviceId, m.kind = row.kind, m.localId = row.localId, m.createdAt = $now
-         SET m.canonicalId = row.canonicalId, m.updatedAt = $now`,
-        { rows: allMappings, deviceId: ctx.deviceId, now: ctx.now },
-      );
-    }
-    if (provenance.length > 0) {
-      await tx.query(
-        `MATCH (b:SystemSyncBatch {key: $batchKey})
-         UNWIND $rows AS row
-         MATCH (n:Knowledge {bb_id: row.id})
-         CREATE (b)-[:SYSTEM_ASSERTED {localId: row.localId, effect: row.effect, confidence: row.confidence, matchedBy: row.matchedBy}]->(n)`,
-        { batchKey: ctx.batchKey, rows: provenance },
-      );
-    }
+    // ---- Conflicts --------------------------------------------------------
     if (conflicts.length > 0) {
       await tx.query(
-        `MATCH (b:SystemSyncBatch {key: $batchKey})
-         UNWIND $rows AS row
-         CREATE (b)-[:SYSTEM_RAISED]->(:SystemFactConflict {
-           conflictId: row.conflictId, brainId: $brainId, entityKind: row.entityKind, entityId: row.entityId,
+        `UNWIND $rows AS row
+         CREATE (:SystemFactConflict {
+           conflictId: row.conflictId, brainId: $brainId, owner: $owner, deviceId: $deviceId,
+           entityKind: row.entityKind, entityId: row.entityId,
            property: row.property, existingValue: row.existingValue, incomingValue: row.incomingValue,
-           localId: row.localId, resolution: row.resolution, status: 'OPEN', createdAt: $now })`,
+           resolution: row.resolution, status: 'OPEN', createdAt: $now })`,
         {
-          batchKey: ctx.batchKey,
           brainId: ctx.brainId,
+          owner: ctx.owner,
+          deviceId: ctx.deviceId,
           now: ctx.now,
           rows: conflicts.map((c) => ({
             conflictId: randomUUID(),
@@ -339,7 +326,6 @@ export class AdditiveReconciliationService implements ReconciliationService {
             property: c.property,
             existingValue: JSON.stringify(c.existingValue),
             incomingValue: JSON.stringify(c.incomingValue),
-            localId: c.localId,
             resolution: c.resolution,
           })),
         },
@@ -349,8 +335,7 @@ export class AdditiveReconciliationService implements ReconciliationService {
 
     const changed =
       stats.nodesCreated + stats.nodesMerged + stats.relationshipsCreated + stats.relationshipsMerged > 0;
-    const idMappings = resolution.nodes.map((r) => ({ localId: r.node.localId, id: r.canonicalId }));
-    return { stats, changed, conflicts, idMappings };
+    return { stats, changed, conflicts };
   }
 
   /** Add missing properties; route differing values through the conflict policy. Returns true if anything changed. */
@@ -359,7 +344,6 @@ export class AdditiveReconciliationService implements ReconciliationService {
     incoming: Record<string, PropertyValue>,
     entityKind: 'node' | 'relationship',
     entityId: string,
-    localId: string | null,
     confidence: number | undefined,
     conflicts: FactConflict[],
   ): boolean {
@@ -373,7 +357,7 @@ export class AdditiveReconciliationService implements ReconciliationService {
       }
       const existingValue = w.props[key];
       if (valuesEqual(existingValue, value)) continue;
-      const base = { entityKind, entityId, property: key, existingValue, incomingValue: value, localId };
+      const base = { entityKind, entityId, property: key, existingValue, incomingValue: value };
       const resolution = this.policy.decide(base, { incomingConfidence: confidence });
       conflicts.push({ ...base, resolution });
       if (resolution === 'REPLACED') {

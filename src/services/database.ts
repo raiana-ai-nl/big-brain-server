@@ -31,16 +31,11 @@ export interface DatabaseStatus {
  */
 const SCHEMA_STATEMENTS: readonly string[] = [
   'CREATE CONSTRAINT system_user_uid IF NOT EXISTS FOR (n:SystemUser) REQUIRE n.uid IS UNIQUE',
-  'CREATE CONSTRAINT system_device_id IF NOT EXISTS FOR (n:SystemDevice) REQUIRE n.deviceId IS UNIQUE',
+  'CREATE CONSTRAINT device_id IF NOT EXISTS FOR (n:Device) REQUIRE n.deviceId IS UNIQUE',
   'CREATE CONSTRAINT system_brain_id IF NOT EXISTS FOR (n:SystemBrain) REQUIRE n.brainId IS UNIQUE',
   'CREATE CONSTRAINT system_graph_version_brain IF NOT EXISTS FOR (n:SystemGraphVersion) REQUIRE n.brainId IS UNIQUE',
-  // Batch idempotency: key = "<deviceId>|<batchId>", enforced by the engine.
-  'CREATE CONSTRAINT system_sync_batch_key IF NOT EXISTS FOR (n:SystemSyncBatch) REQUIRE n.key IS UNIQUE',
-  // Device-local id -> canonical id mapping: key = "<deviceId>|<kind>|<localId>".
-  'CREATE CONSTRAINT system_local_id_key IF NOT EXISTS FOR (n:SystemLocalId) REQUIRE n.key IS UNIQUE',
-  'CREATE INDEX system_local_id_canonical IF NOT EXISTS FOR (n:SystemLocalId) ON (n.canonicalId)',
-  'CREATE INDEX system_device_push_token IF NOT EXISTS FOR (n:SystemDevice) ON (n.pushToken)',
-  // Domain knowledge: canonical id and change version (pull cursor).
+  'CREATE INDEX device_push_token IF NOT EXISTS FOR (n:Device) ON (n.pushToken)',
+  // Domain knowledge: the node's id from the phones' graphs, and change version (pull cursor).
   'CREATE CONSTRAINT knowledge_id IF NOT EXISTS FOR (n:Knowledge) REQUIRE n.bb_id IS UNIQUE',
   'CREATE INDEX knowledge_version IF NOT EXISTS FOR (n:Knowledge) ON (n.bb_version)',
 ];

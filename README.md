@@ -5,7 +5,9 @@ changes with one central graph: the **Big Brain**. This service authenticates
 clients with Firebase, manages their devices, applies sync batches to an
 embedded [Relate](https://github.com/relatedb/relate) database through a single
 serialised queue, and signals other devices through Firebase Cloud Messaging.
+The central graph is temporary: see [Data lifecycle](#data-lifecycle-plan).
 
+- [Data lifecycle (plan)](#data-lifecycle-plan)
 - [Architecture](#architecture)
 - [Prerequisites](#prerequisites)
 - [Firebase setup](#firebase-setup)
@@ -19,6 +21,34 @@ serialised queue, and signals other devices through Firebase Cloud Messaging.
 - [Known limitations](#known-limitations)
 - [Deviations from the original brief](#deviations-from-the-original-brief)
 
+## Data lifecycle (plan)
+
+> **Status:** agreed with the team, not built yet. Today the server keeps
+> everything until someone deletes the Docker volume.
+
+People's data lives on their phones. The Big Brain only holds a temporary merged copy.
+
+- **The whole brain is temporary.** When the sandbox period ends, the entire
+  Relate store is deleted, including the `System*` metadata.
+- **Revoking access deletes that person's data.** When someone revokes access,
+  the server removes:
+  - their `SystemUser`, `Device` nodes and `REGISTERED` links, push tokens
+    and the conflicts they raised (`SystemFactConflict.owner`);
+  - their owner hash from `bb_owners` on every knowledge node and relationship,
+    then every node and relationship whose `bb_owners` is left empty. Shared
+    nodes, such as a `Skill` or `Company` that someone else also has, stay but
+    lose the links to that person.
+- **Blocking is not revoking.** Deactivating a device (`DELETE /api/v1/devices/:id`)
+  or taking someone off the allow-lists stops their syncs, but keeps their data.
+- **After a wipe,** phones register their devices again and pull from `since=0`.
+
+**Still to decide**
+- [ ] When the wipe runs: after a fixed time, at the end of each merge session, or at the end of the event.
+- [ ] How a revoke is triggered: from the app (a new endpoint), by an admin, or when the Firebase account is deleted.
+- [ ] Copies on other phones: pull sends merged data to every member's devices
+      and cannot report deletions yet, so a revoked person's data stays on phones
+      that already pulled it.
+
 ## Architecture
 
 ```
@@ -29,8 +59,8 @@ serialised queue, and signals other devices through Firebase Cloud Messaging.
         │                                     │   access policy (allow-lists) → 401 / 403      │
         │ FCM data-only "signal" pushes       │ routes: health · devices · sync · brain        │
         │ (GRAPH_UPDATED, …)                  │ services: devices, synchronisation             │
-        │                                     │   ├─ deduplication (batch idempotency)         │
- ┌──────┴───────┐                             │   ├─ entity resolution (stable keys, mappings) │
+        │                                     │   ├─ deduplication (duplicate rels in a push)  │
+ ┌──────┴───────┐                             │   ├─ entity resolution (same id = same node)   │
  │ Firebase FCM │◄── notifications (outside ──┤   └─ reconciliation (additive, conflicts)      │
  └──────────────┘    the DB queue)            │ SerialQueue (p-queue, concurrency 1)           │
                                               │ DatabaseService ── Relate (embedded, koffi)    │
@@ -64,8 +94,9 @@ detected and fails fast instead of deadlocking. When `DB_QUEUE_MAX_PENDING` is
 reached, requests get `503 QUEUE_FULL` with `Retry-After`. **The queue is
 in-memory:** work waiting in it when the process dies is lost and its callers get
 no response. Committed transactions are durable (Relate's fsync'd WAL; verified
-to survive `SIGKILL`). Clients must retry, and sync batches are idempotent for
-exactly this reason. FCM calls never run while the queue is held.
+to survive `SIGKILL`). Clients must retry, and re-sending a batch is harmless
+(everything in it is already there, so nothing changes). FCM calls never run
+while the queue is held.
 
 ### Data model
 
@@ -75,43 +106,57 @@ properties on knowledge use the `bb_` prefix and are stripped from every API
 response.
 
 ```
-(:SystemUser {uid, email, emailVerified})-[:SYSTEM_MEMBER_OF {since}]->(:SystemBrain {brainId})
-(:SystemUser)-[:SYSTEM_OWNS]->(:SystemDevice {deviceId, ownerUid, name, platform, appVersion, active,
+(:SystemUser {uid, email, emailVerified, personId?})-[:SYSTEM_MEMBER_OF {since}]->(:SystemBrain {brainId})
+(:SystemUser)-[:SYSTEM_OWNS]->(:Device {deviceId, ownerUid, name, platform, appVersion, active,
                                 registeredAt, lastSeenAt, deactivatedAt, pushToken, pushTokenUpdatedAt,
                                 lastSequence, lastPushedVersion, lastPulledVersion})
+(:Knowledge:Person {bb_id: personId})-[:REGISTERED]->(:Device)       // once that Person node is in the brain
 (:SystemBrain)-[:SYSTEM_HAS_VERSION]->(:SystemGraphVersion {brainId, version, updatedAt})
-(:SystemDevice)-[:SYSTEM_SUBMITTED]->(:SystemSyncBatch {key, batchId, sequence, payloadHash, status,
-                                       graphVersion, receivedAt, committedAt, resultJson, sourceJson, provenanceJson})
-(:SystemSyncBatch)-[:SYSTEM_ASSERTED {localId, effect, confidence, matchedBy}]->(:Knowledge)   // provenance
-(:SystemSyncBatch)-[:SYSTEM_RAISED]->(:SystemFactConflict {entityId, property, existingValue, incomingValue, status})
-(:SystemLocalId {key: "<deviceId>|n|<localId>", canonicalId})                                  // local ↔ canonical ids
-(:Knowledge:<Labels> {bb_id, bb_version, bb_keyNamespace?, bb_keyId?, …domain properties})
-(:Knowledge)-[:<TYPE> {bb_id, bb_version, bb_sources: [batchKeys], …domain properties}]->(:Knowledge)
+(:SystemFactConflict {owner, deviceId, entityId, property, existingValue, incomingValue, status})
+(:Knowledge:<Labels> {bb_id, bb_hash, bb_owners: [ownerHash…], bb_version, …domain properties})
+(:Knowledge)-[:<TYPE> {bb_id, bb_owners: [ownerHash…], bb_version, …domain properties}]->(:Knowledge)
 ```
 
+Apart from `Knowledge` and the `bb_*` properties, knowledge nodes and
+relationships keep the labels, types and properties of the phones' own graphs.
+`Device` nodes are managed by the server: they are never pulled, and phones
+cannot send `Device` or `REGISTERED`.
+
+What the `bb_*` fields on merged knowledge mean:
+
+| Field | Meaning |
+|---|---|
+| `bb_id` | The node's id on the phones (e.g. `Skill:neo4j`) |
+| `bb_owners` | One hash per account that sent this node or relationship (`ownerKey(uid)`: a hash, so login ids never sit on the data). Each account appears once, however often it pushes. Revoke removes an account from this list. |
+| `bb_hash` | Fingerprint of the node's content: its own labels and properties, in any order. Updated whenever a merge changes the node. An incoming node with the same hash is skipped without comparing properties. |
+| `bb_version` | Graph version that last changed the node (the pull cursor). Ownership changes don't move it. |
+
 Constraints (verified against Relate 1.4): unique `SystemUser.uid`,
-`SystemDevice.deviceId`, `SystemBrain.brainId`, `SystemGraphVersion.brainId`,
-`SystemSyncBatch.key` (**the idempotency guarantee**), `SystemLocalId.key` and
-`Knowledge.bb_id`, plus range indexes on `Knowledge.bb_version`,
-`SystemLocalId.canonicalId` and `SystemDevice.pushToken`.
+`Device.deviceId`, `SystemBrain.brainId`, `SystemGraphVersion.brainId` and
+`Knowledge.bb_id`, plus range indexes on `Knowledge.bb_version` and
+`Device.pushToken`.
+
+A store created before these changes (with `SystemDevice`, `SystemSyncBatch` or
+`k_…` ids) is not migrated: start with an empty store.
 
 ### Synchronisation semantics
 
 1. The token is verified and the access policy applied (401/403).
-2. The payload is validated: JSON schema, then semantic checks (reserved names, duplicate local ids, size limits → 400/413).
+2. The payload is validated: JSON schema, then semantic checks (reserved names, duplicate node ids, size limits → 400/413).
 3. One queued transaction then:
    - checks device ownership, active status and brain membership (403/404),
-   - checks idempotency on `deviceId|batchId`: same payload returns the stored result with `duplicate: true`; a different payload returns `409 BATCH_ID_REUSED`,
-   - runs entity resolution, reconciliation, provenance and conflict records, the graph version bump and the batch receipt.
+   - runs entity resolution, reconciliation (owners, content hashes, conflict records), the `REGISTERED` links and the graph version bump.
 4. The response is sent only after commit.
 5. `GRAPH_UPDATED` goes to the other devices afterwards, outside the queue. A failed push never undoes the commit.
 
-- **Identity.** A node with a stable `key` (`{namespace, id}`, e.g. `email`/`ada@example.com`, `wikidata`/`Q42`) maps to a deterministic canonical id on every device. A node without a key is the same entity only when the *same device* sends the same `localId` again (stored mapping). Entities are **never merged by name**. Relationships are identified by `(start, type, end)`.
+- **Identity.** Every node carries its `id` from the phone's graph (e.g. `Skill:neo4j`, `<personId>:role:0`), and that id is its id in the Big Brain too. Nodes with the same id, from any device or user, are **one node**. Phones must therefore keep ids globally unique for anything that is theirs alone. Entities are **never merged by name**. Relationships are identified by `(start, type, end)`.
+- **Devices hang off their Person.** `POST /devices/register` takes an optional `personId`: the id of this user's `Person` node. Once that node is in the brain (now or after a later push), every device of the user gets `(:Person)-[:REGISTERED]->(:Device)`. One account claims one Person id: another account claiming it gets `409`, and registering with a new id moves the links.
 - **Additive merge.** New labels and properties are added to existing entities. A differing value for an existing property is a contradiction: the stored value is kept and a `SystemFactConflict` is recorded (see `openConflicts` in brain status). Nothing is overwritten silently.
+- **Owners, not receipts.** Every node and relationship lists the accounts that sent it in `bb_owners`. That is all the provenance the server keeps; there is no per-push record. Re-sending a batch is harmless: the response says `changed: false` with everything counted as unchanged. The `batchId` is echoed back and logged only.
 - **Graph version.** A monotonically increasing integer per brain, advanced only by batches that change something. Every changed node or relationship carries `bb_version`.
 - **Pull.** `GET /sync/pull?since=N` returns the *current state* of everything changed in versions `(N, toVersion]`, whole versions at a time (`SYNC_PULL_MAX_VERSIONS` per page). Continue with `since=toVersion` while `hasMore` is true.
-- **Extension points.** `EntityResolutionStrategy` (vector similarity, semantic resolution, LLM proposals with `confidence < 1`), `ConflictPolicy` (confidence scores, multi-source corroboration) and the `DeduplicationService` / `ReconciliationService` interfaces. Optional `confidence` (0–1) on nodes and relationships is stored with the provenance today.
-- **Out of scope** (as specified): deletions, concurrent edits, conflict resolution and full bidirectional replication.
+- **Extension points.** `EntityResolutionStrategy`: matching rules that map a node onto a different existing node (none by default; e.g. name variants, vector similarity, LLM proposals with `confidence < 1`), `ConflictPolicy` (confidence scores, multi-source corroboration) and the `DeduplicationService` / `ReconciliationService` interfaces. Optional `confidence` (0–1) on new nodes and relationships is stored as `bb_maxConfidence`.
+- **Out of scope** (as specified): deletions, concurrent edits, conflict resolution and full bidirectional replication. The exceptions are deleting a person's data on revoke and wiping the whole brain, which are planned: see [Data lifecycle](#data-lifecycle-plan).
 
 ## Prerequisites
 
@@ -235,10 +280,10 @@ API docs: set `API_DOCS_ENABLED=true` (the default when `NODE_ENV=development`) 
 All `/api/v1` routes need `Authorization: Bearer <Firebase ID token>`. Errors always look like:
 
 ```json
-{ "statusCode": 409, "code": "BATCH_ID_REUSED", "error": "Conflict", "message": "…", "requestId": "…", "details": {} }
+{ "statusCode": 409, "code": "CONFLICT", "error": "Conflict", "message": "…", "requestId": "…", "details": {} }
 ```
 
-Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404, `VALIDATION_FAILED` 400, `PAYLOAD_TOO_LARGE` 413, `CONFLICT`/`BATCH_ID_REUSED` 409, `QUEUE_FULL`/`SHUTTING_DOWN`/`NOT_READY` 503 (with `Retry-After`), `DATABASE_ERROR`/`INTERNAL` 500.
+Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404, `VALIDATION_FAILED` 400, `PAYLOAD_TOO_LARGE` 413, `CONFLICT` 409, `QUEUE_FULL`/`SHUTTING_DOWN`/`NOT_READY` 503 (with `Retry-After`), `DATABASE_ERROR`/`INTERNAL` 500.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -251,7 +296,6 @@ Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404
 | PUT | `/api/v1/devices/:id/push-token` | Register/rotate the FCM token (never returned) |
 | DELETE | `/api/v1/devices/:id` | Deactivate (no sync, no pushes; history kept) |
 | POST | `/api/v1/sync/push` | Submit a batch |
-| GET | `/api/v1/sync/status/:batchId?deviceId=` | Batch status |
 | GET | `/api/v1/sync/pull?deviceId=&since=&limit=` | Changes since a version |
 | GET | `/api/v1/brain/status` | Graph version, counts, open conflicts |
 
@@ -262,29 +306,29 @@ TOKEN=$(curl -s "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPa
 ```
 
 ```bash
-curl --cacert certs/rootCA.pem -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' https://192.168.1.100:8443/api/v1/devices/register -d '{"deviceId":"3f1c9a2e-phone","name":"Pixel 9","platform":"android","appVersion":"0.1.0"}'
+curl --cacert certs/rootCA.pem -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' https://192.168.1.100:8443/api/v1/devices/register -d '{"deviceId":"3f1c9a2e-phone","name":"Pixel 9","platform":"android","appVersion":"0.1.0","personId":"ada-lovelace"}'
 ```
 
 ```bash
 curl --cacert certs/rootCA.pem -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' https://192.168.1.100:8443/api/v1/sync/push -d '{
   "deviceId": "3f1c9a2e-phone", "batchId": "2026-11-28T12:00:00Z-0001", "sequence": 1, "timestamp": "2026-11-28T12:00:00Z",
   "nodes": [
-    {"localId": "p1", "labels": ["Person"], "key": {"namespace": "email", "id": "ada@example.com"}, "properties": {"name": "Ada Lovelace", "born": 1815}},
-    {"localId": "c1", "labels": ["Concept"], "properties": {"name": "Analytical Engine"}, "confidence": 0.9}
+    {"id": "ada-lovelace", "labels": ["Person"], "properties": {"name": "Ada Lovelace", "born": 1815}},
+    {"id": "Skill:mathematics", "labels": ["Skill"], "properties": {"name": "Mathematics"}, "confidence": 0.9}
   ],
-  "relationships": [{"type": "WROTE_ABOUT", "from": {"localId": "p1"}, "to": {"localId": "c1"}, "properties": {"year": 1843}}],
+  "relationships": [{"type": "HAS_SKILL", "from": "ada-lovelace", "to": "Skill:mathematics", "properties": {"since": 1833}}],
   "source": {"app": "big-brain-ios", "appVersion": "0.1.0"},
   "provenance": {"conversationId": "abc"}
 }'
 ```
 
-The response looks like `{"status":"COMMITTED","duplicate":false,"changed":true,"graphVersion":1,"stats":{…},"idMappings":[{"localId":"p1","id":"k_…"},…]}`.
+The response looks like `{"status":"COMMITTED","changed":true,"graphVersion":1,"stats":{…}}`. Pulled nodes come back with the same ids the phones sent.
 
 ```bash
 curl --cacert certs/rootCA.pem -H "authorization: Bearer $TOKEN" "https://192.168.1.100:8443/api/v1/sync/pull?deviceId=3f1c9a2e-phone&since=0"
 ```
 
-Payload rules: labels look like `^[A-Z][A-Za-z0-9_]*$` (not `Knowledge`, not `System*`). Relationship types look like `^[A-Z][A-Z0-9_]*$` (not `SYSTEM_*`). Property names look like `^[A-Za-z][A-Za-z0-9_]*$` and must not start with `bb_`. Property values are strings, numbers, booleans, or homogeneous lists of one of those; Relate rejects maps, nulls inside lists and mixed lists. Integer-valued numbers are stored as INTEGER. A relationship endpoint is exactly one of `{localId}` (this batch, or synchronised earlier by this device), `{key}` or `{id}` (a canonical id from a pull). Unknown request fields are stripped.
+Payload rules: every node has an `id` (1–512 characters, unique within the batch). Labels look like `^[A-Z][A-Za-z0-9_]*$` (not `Knowledge`, `Device` or `System*`). Relationship types look like `^[A-Z][A-Z0-9_]*$` (not `REGISTERED` or `SYSTEM_*`). Property names look like `^[A-Za-z][A-Za-z0-9_]*$` and must not start with `bb_`. Property values are strings, numbers, booleans, or homogeneous lists of one of those; Relate rejects maps, nulls inside lists and mixed lists. Integer-valued numbers are stored as INTEGER. A relationship's `from` and `to` are node ids, of nodes in the same batch or already in the brain (sent earlier by any phone). Unknown request fields are stripped.
 
 **Push-notification payload** (FCM `data`): `{ "event": "GRAPH_UPDATED", "brainId": "default", "graphVersion": "42" }`. Defined events: `GRAPH_UPDATED` (sent to the other devices after a committed change), plus `SYNC_COMPLETED`, `SYNC_FAILED` and `KNOWLEDGE_REQUESTED`, which `NotificationService` supports for future flows.
 
@@ -294,11 +338,11 @@ Payload rules: labels look like `^[A-Z][A-Za-z0-9_]*$` (not `Knowledge`, not `Sy
 pnpm test
 ```
 
-86 tests (Vitest + `fastify.inject`). Firebase is mocked with a fake verifier and a fake FCM transport. Every database test uses a **real temporary Relate store**. Coverage:
+95 tests (Vitest + `fastify.inject`). Firebase is mocked with a fake verifier and a fake FCM transport. Every database test uses a **real temporary Relate store**. Coverage:
 
 - startup and health/readiness; auth with valid, invalid, expired and malformed tokens (401); access policy (403); token-infrastructure outage (503)
-- device registration, ownership enforcement, push-token registration and rotation
-- payload validation, batch idempotency, rejection of reused batch ids, graph-version progression, stable-key matching (never by name), conflict recording, relationship dedup, pull cursor and paging
+- device registration, ownership enforcement, push-token registration and rotation; `(:Person)-[:REGISTERED]->(:Device)` links, one Person per account, moving links to a new Person id
+- payload validation, re-sent batches changing nothing, graph-version progression, same-id merging across users (never by name), owner hashes on merged nodes and relationships, content hashes kept in step with merges, conflict recording, relationship dedup, pull cursor and paging
 - concurrent requests against an instrumented Relate connection (never more than one statement in flight); queue backpressure, error propagation, re-entrancy guard and drain
 - notification dispatch after commit, failure without data loss, invalid-token removal
 - persistence across restarts (child processes, since Relate allows one writer per process); in-process graceful shutdown
@@ -320,7 +364,7 @@ pnpm build
 NODE_EXTRA_CA_CERTS=certs/rootCA.pem ID_TOKEN=$TOKEN ID_TOKEN_2=$OTHER_USER_TOKEN pnpm smoke https://192.168.1.100:8443
 ```
 
-The smoke test covers health, readiness, 401s, registration, push, idempotent re-push, 409 on a reused batch id, status, pull, the cross-user 403 and deactivation. Add `--read-only` to only read status, for example after `docker compose restart` to confirm persistence.
+The smoke test covers health, readiness, 401s, registration, push, a re-push that changes nothing, pull, the cross-user 403 and deactivation. Add `--read-only` to only read status, for example after `docker compose restart` to confirm persistence.
 
 **Manual validation with real devices** (needs your Firebase project and phones):
 1. Install the CA on two phones (see above), sign in on both, and register each device with a push token.
@@ -331,6 +375,7 @@ The smoke test covers health, readiness, 401s, registration, push, idempotent re
 ## Persistence and backups
 
 - Relate stores a directory with a WAL plus Parquet shards (`/data/relate` in the volume). Auto-commit and committed transactions are fsync'd to the WAL before the call returns. Graceful shutdown also writes a checkpoint.
+- **The data must not outlive the sandbox** (see [Data lifecycle](#data-lifecycle-plan)). Back up only test data: a backup of real members' data would keep what the wipe or a revoke should remove.
 - **Back up a consistent copy** by stopping the service first (Relate keeps a single-writer lock file in the store):
   ```bash
   docker compose stop big-brain
@@ -342,14 +387,15 @@ The smoke test covers health, readiness, 401s, registration, push, idempotent re
   docker compose start big-brain
   ```
   To restore, extract the archive into the (empty) volume the same way, with `tar xzf`.
-- `docker compose down` keeps the data. **`docker compose down -v` deletes the volume and all knowledge.**
+- `docker compose down` keeps the data. **`docker compose down -v` deletes the volume and all knowledge.** Until the wipe is built, this is how to delete the whole brain.
 - Only one process may open the store for writing. Do not point a dev server and the container at the same files.
 
 ## Known limitations
 
-- **Single instance, in-memory queue.** No horizontal scaling. Queued, uncommitted work is lost on a crash; clients must retry (idempotent).
+- **Single instance, in-memory queue.** No horizontal scaling. Queued, uncommitted work is lost on a crash; clients must retry (re-sending is harmless).
 - **Whole graph in RAM** (a Relate design choice). Size the host accordingly.
 - **Additive sync only.** No deletion propagation, edit propagation of existing values, or conflict resolution. Contradictions are recorded but stay `OPEN`; there is no API to resolve them yet.
+- **No revoke or wipe yet.** Both are planned ([Data lifecycle](#data-lifecycle-plan)). Until then, a person's data stays until the volume is deleted.
 - **Pull scans relationships.** Relate indexes relationship properties per type only, so the relationship part of a pull scans all knowledge relationships. That's fine at hackathon scale.
 - **Pull returns current state, not history.** An entity changed in several versions appears once, with its latest version.
 - **Membership is per instance.** One brain (`BRAIN_ID`) per server. Anyone passing the access policy who registers a device becomes a member.
@@ -361,5 +407,5 @@ The smoke test covers health, readiness, 401s, registration, push, idempotent re
 
 - **No explicit database close.** See the last known limitation. Shutdown drains the queue, checkpoints, and lets process exit release the lock.
 - **Ownership and membership are checked inside the sync transaction**, after payload validation instead of before it. This saves a second queue round trip and makes the check atomic with the write.
-- **Two extra internal entities:** `SystemLocalId` (device-local ↔ canonical id mappings, as the brief requires) and `SystemFactConflict` (recorded contradictions).
-- **`SystemSyncBatch.status`** is `COMMITTED` or `FAILED`, plus a transient `PROCESSING` inside the transaction. Processing is synchronous, so there is no separate accepted/queued state. `FAILED` is recorded only for server-side (5xx) failures.
+- **One extra internal entity:** `SystemFactConflict` (recorded contradictions). The brief's device-local ↔ canonical id mappings (`SystemLocalId`) were removed: a node's id on the phone is its id in the Big Brain.
+- **No per-push receipts.** The brief's batch records (`SystemSyncBatch` with status, payload hash and stored result) were removed. Re-sending is harmless because merging is, and provenance lives on the data as `bb_owners`. So there is no `GET /sync/status` and no `409 BATCH_ID_REUSED`.

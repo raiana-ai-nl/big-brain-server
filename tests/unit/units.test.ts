@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from '../../src/config.js';
 import { AccessPolicy } from '../../src/services/access-policy.js';
 import { ExactDeduplicationService, canonicalJson } from '../../src/services/deduplication.js';
-import { keyCanonicalId, relationshipCanonicalId } from '../../src/services/entity-resolution.js';
-import { publicProperties, valuesEqual } from '../../src/services/reconciliation.js';
+import { relationshipCanonicalId } from '../../src/services/entity-resolution.js';
+import { contentHash, ownerKey, publicProperties, valuesEqual } from '../../src/services/reconciliation.js';
 import { validatePushPayload } from '../../src/services/synchronisation.js';
 import type { SyncPushBody } from '../../src/schemas/sync.js';
 
@@ -50,16 +50,12 @@ describe('deduplication primitives', () => {
   it('canonical JSON ignores key order', () => {
     expect(canonicalJson({ b: 1, a: [1, { d: 2, c: 3 }] })).toBe(canonicalJson({ a: [1, { c: 3, d: 2 }], b: 1 }));
   });
-  it('fingerprints payloads by content', () => {
-    const d = new ExactDeduplicationService();
-    const p = { deviceId: 'd', batchId: 'b', sequence: 1, timestamp: 't', nodes: [], relationships: [] } as SyncPushBody;
-    expect(d.fingerprint(p).key).toBe('d|b');
-    expect(d.fingerprint(p).payloadHash).toBe(d.fingerprint({ ...p }).payloadHash);
-    expect(d.fingerprint(p).payloadHash).not.toBe(d.fingerprint({ ...p, sequence: 2 }).payloadHash);
+  it('drops exact duplicate relationships within a push', () => {
+    const rel = { type: 'T', from: 'a', to: 'b' };
+    expect(new ExactDeduplicationService().dedupeRelationshipsInBatch([rel, { ...rel }])).toMatchObject({ duplicatesRemoved: 1 });
   });
-  it('derives deterministic canonical ids', () => {
-    expect(keyCanonicalId({ namespace: 'isbn', id: '1' })).toBe(keyCanonicalId({ namespace: 'isbn', id: '1' }));
-    expect(keyCanonicalId({ namespace: 'isbn', id: '1' })).not.toBe(keyCanonicalId({ namespace: 'doi', id: '1' }));
+  it('derives deterministic relationship ids', () => {
+    expect(relationshipCanonicalId('a', 'T', 'b')).toBe(relationshipCanonicalId('a', 'T', 'b'));
     expect(relationshipCanonicalId('a', 'T', 'b')).not.toBe(relationshipCanonicalId('b', 'T', 'a'));
   });
 });
@@ -73,6 +69,18 @@ describe('reconciliation helpers', () => {
   it('strips internal metadata', () => {
     expect(publicProperties({ bb_id: 'x', bb_version: 1, name: 'n' })).toEqual({ name: 'n' });
   });
+  it('fingerprints node content regardless of order and bookkeeping', () => {
+    const hash = contentHash(['Knowledge', 'Skill'], { name: 'Neo4j', key: 'neo4j', bb_owners: ['x'] });
+    expect(hash).toBe(contentHash(['Skill'], { key: 'neo4j', name: 'Neo4j' }));
+    expect(hash).not.toBe(contentHash(['Skill'], { key: 'neo4j', name: 'neo4j' }));
+    expect(hash).not.toBe(contentHash(['Language'], { key: 'neo4j', name: 'Neo4j' }));
+    expect(contentHash(['A'], { born: 1815 })).toBe(contentHash(['A'], { born: 1815n }));
+  });
+  it('hashes owners so login ids never sit on the data', () => {
+    expect(ownerKey('uid-alice')).toBe(ownerKey('uid-alice'));
+    expect(ownerKey('uid-alice')).not.toBe(ownerKey('uid-bob'));
+    expect(ownerKey('uid-alice')).toMatch(/^[0-9a-f]{16}$/);
+  });
 });
 
 describe('validatePushPayload', () => {
@@ -81,15 +89,18 @@ describe('validatePushPayload', () => {
     deviceId: 'd', batchId: 'b', sequence: 0, timestamp: '2026-01-01T00:00:00Z', nodes: [], relationships: [], ...over,
   });
   it('accepts a clean payload', () => {
-    expect(() => validatePushPayload(payload({ nodes: [{ localId: 'a', labels: ['A'], properties: { ok: 1 } }] }), limits)).not.toThrow();
+    expect(() => validatePushPayload(payload({ nodes: [{ id: 'Skill:neo4j', labels: ['A'], properties: { ok: 1 } }] }), limits)).not.toThrow();
   });
   it('rejects reserved names and duplicates', () => {
-    expect(() => validatePushPayload(payload({ nodes: [{ localId: 'a', labels: ['Knowledge'] }] }), limits)).toThrow();
-    expect(() => validatePushPayload(payload({ nodes: [{ localId: 'a', labels: ['A'], properties: { BB_x: 1 } }] }), limits)).toThrow();
-    expect(() => validatePushPayload(payload({ nodes: [{ localId: 'a', labels: ['A'], properties: { 'bad-key': 1 } }] }), limits)).toThrow();
+    expect(() => validatePushPayload(payload({ nodes: [{ id: 'a', labels: ['Knowledge'] }] }), limits)).toThrow();
+    expect(() => validatePushPayload(payload({ nodes: [{ id: 'a', labels: ['Device'] }] }), limits)).toThrow();
+    expect(() => validatePushPayload(payload({ nodes: [{ id: 'a', labels: ['A'], properties: { BB_x: 1 } }] }), limits)).toThrow();
+    expect(() => validatePushPayload(payload({ nodes: [{ id: 'a', labels: ['A'], properties: { 'bad-key': 1 } }] }), limits)).toThrow();
+    expect(() => validatePushPayload(payload({ nodes: [{ id: 'a', labels: ['A'] }, { id: 'a', labels: ['B'] }] }), limits)).toThrow();
+    expect(() => validatePushPayload(payload({ relationships: [{ type: 'REGISTERED', from: 'a', to: 'b' }] }), limits)).toThrow();
   });
   it('enforces batch size limits with 413', () => {
-    const nodes = Array.from({ length: 11 }, (_, i) => ({ localId: `n${i}`, labels: ['A'] }));
+    const nodes = Array.from({ length: 11 }, (_, i) => ({ id: `n${i}`, labels: ['A'] }));
     expect(() => validatePushPayload(payload({ nodes }), limits)).toThrow(expect.objectContaining({ statusCode: 413 }));
   });
 });

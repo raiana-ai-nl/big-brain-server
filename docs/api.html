@@ -201,7 +201,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
         <g class="msg ret"><line x1="520" y1="214" x2="92" y2="214"/><text x="510" y="208" text-anchor="end">201 Device</text></g>
         <g class="msg"><line x1="90" y1="252" x2="518" y2="252"/><text x="100" y="246">PUT /devices/{id}/push-token</text></g>
         <g class="msg"><line x1="90" y1="300" x2="518" y2="300"/><text x="100" y="294">POST /sync/push  {batchId, nodes, relationships}</text></g>
-        <g class="msg ret"><line x1="520" y1="328" x2="92" y2="328"/><text x="510" y="322" text-anchor="end">200 COMMITTED · graphVersion 7 · idMappings</text></g>
+        <g class="msg ret"><line x1="520" y1="328" x2="92" y2="328"/><text x="510" y="322" text-anchor="end">200 COMMITTED · graphVersion 7 · stats</text></g>
         <g class="msg fb"><line x1="520" y1="370" x2="728" y2="370"/><text x="530" y="364">FCM data: GRAPH_UPDATED</text><text x="530" y="386" class="sub">{brainId, graphVersion: "7"}</text></g>
         <g class="msg"><line x1="730" y1="430" x2="522" y2="430"/><text x="720" y="424" text-anchor="end">GET /sync/pull?since=6</text></g>
         <g class="msg ret"><line x1="520" y1="470" x2="728" y2="470"/><text x="530" y="464">200 nodes, relationships</text><text x="530" y="486" class="sub">toVersion 7 · hasMore false</text></g>
@@ -218,17 +218,17 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <!-- Idempotency -->
   <section id="idempotency">
     <span class="eyebrow">Retries are safe</span>
-    <h2>One batch, counted once</h2>
-    <p class="lead">The server remembers every <code>(deviceId, batchId)</code> it has committed, together with a hash of the payload. A retry of the same batch returns the stored result with <code>duplicate: true</code> and changes nothing. Reusing a batch id for different content is a client bug and gets <code>409 BATCH_ID_REUSED</code>. Try it.</p>
+    <h2>Sending it twice changes nothing</h2>
+    <p class="lead">Nodes merge on their id and relationships on <code>(start, type, end)</code>, so a push the server already has finds everything in place: <code>changed: false</code>, all counted as unchanged, and the graph version stays put. Each merged node also lists the accounts that sent it in <code>bb_owners</code> (a hash per account), which is the only record of who sent what. Try it.</p>
     <div class="panel idem">
       <div style="display:grid; gap:14px; align-content:start">
         <div><span class="eyebrow">graph version</span><div class="ver" id="gv">6</div></div>
         <div class="controls" style="flex-direction:column; align-items:stretch">
-          <button class="btn" id="i-new" type="button">Push a new batch</button>
-          <button class="btn" id="i-retry" type="button">Retry the last batch (network dropped)</button>
-          <button class="btn" id="i-reuse" type="button">Reuse the last batchId with other nodes</button>
+          <button class="btn" id="i-new" type="button">Push new knowledge</button>
+          <button class="btn" id="i-retry" type="button">Retry the last push (network dropped)</button>
+          <button class="btn" id="i-reuse" type="button">Another account sends the same nodes</button>
         </div>
-        <p class="lead" style="font-size:.86rem">Generate a fresh batch id (a UUID is fine) for each new set of changes, and keep it until the server answers. Then retrying is always safe.</p>
+        <p class="lead" style="font-size:.86rem">When a push times out, just send it again. The <code>batchId</code> is only echoed back and logged.</p>
       </div>
       <div class="log" id="ilog" aria-live="polite"></div>
     </div>
@@ -247,7 +247,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
       </div>
       <div class="controls"><button class="btn" id="c-replay" type="button">Replay</button></div>
     </div>
-    <p class="lead">A pull returns current state, not history: an entity changed in several versions appears once, at its latest version. Your own node ids come back as <code>localId</code> where this device created them. If <code>since</code> is ahead of the server (for example after a server restore), you get <code>409 CONFLICT</code>; pull again from <code>since=0</code>.</p>
+    <p class="lead">A pull returns current state, not history: an entity changed in several versions appears once, at its latest version. Node ids come back exactly as the phones sent them. If <code>since</code> is ahead of the server (for example after a server restore), you get <code>409 CONFLICT</code>; pull again from <code>since=0</code>.</p>
   </section>
 
   <!-- Reference -->
@@ -272,26 +272,25 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <span class="k">"sequence"</span>: <span class="n">42</span>,
   <span class="k">"timestamp"</span>: <span class="s">"2026-11-29T09:12:00Z"</span>,
   <span class="k">"nodes"</span>: [
-    { <span class="k">"localId"</span>: <span class="s">"p1"</span>, <span class="k">"labels"</span>: [<span class="s">"Person"</span>],
-      <span class="k">"key"</span>: { <span class="k">"namespace"</span>: <span class="s">"wikidata"</span>, <span class="k">"id"</span>: <span class="s">"Q7259"</span> },
+    { <span class="k">"id"</span>: <span class="s">"ada-lovelace"</span>, <span class="k">"labels"</span>: [<span class="s">"Person"</span>],
       <span class="k">"properties"</span>: { <span class="k">"name"</span>: <span class="s">"Ada Lovelace"</span>, <span class="k">"born"</span>: <span class="n">1815</span> } },
-    { <span class="k">"localId"</span>: <span class="s">"n1"</span>, <span class="k">"labels"</span>: [<span class="s">"Note"</span>],
-      <span class="k">"properties"</span>: { <span class="k">"text"</span>: <span class="s">"First published algorithm"</span> },
+    { <span class="k">"id"</span>: <span class="s">"Skill:mathematics"</span>, <span class="k">"labels"</span>: [<span class="s">"Skill"</span>],
+      <span class="k">"properties"</span>: { <span class="k">"name"</span>: <span class="s">"Mathematics"</span> },
       <span class="k">"confidence"</span>: <span class="n">0.8</span> }
   ],
   <span class="k">"relationships"</span>: [
-    { <span class="k">"type"</span>: <span class="s">"ABOUT"</span>,
-      <span class="k">"from"</span>: { <span class="k">"localId"</span>: <span class="s">"n1"</span> },
-      <span class="k">"to"</span>:   { <span class="k">"key"</span>: { <span class="k">"namespace"</span>: <span class="s">"wikidata"</span>, <span class="k">"id"</span>: <span class="s">"Q7259"</span> } } }
+    { <span class="k">"type"</span>: <span class="s">"HAS_SKILL"</span>,
+      <span class="k">"from"</span>: <span class="s">"ada-lovelace"</span>,
+      <span class="k">"to"</span>:   <span class="s">"Skill:mathematics"</span> }
   ],
   <span class="k">"source"</span>: { <span class="k">"app"</span>: <span class="s">"bigbrain-ios"</span>, <span class="k">"model"</span>: <span class="s">"on-device"</span> }
 }</pre>
       <ul class="rules">
-        <li><span><b>Node references</b> take exactly one of <code>localId</code> (a node this device named), <code>key</code> (a stable identifier like a Wikidata id or ISBN) or <code>id</code> (a central id from an earlier response or pull).</span></li>
-        <li><span><b>Stable keys</b> make the same entity identical on every device. Two devices pushing <code>wikidata:Q7259</code> end up on one node.</span></li>
-        <li class="no"><span><b>Names never merge.</b> Two nodes called "Ada Lovelace" without a key stay two nodes. Matching by meaning is left for a future AI step.</span></li>
+        <li><span><b>Node ids</b> are the ids from the phone's own graph, and Big Brain keeps them. Two devices pushing <code>Skill:mathematics</code> end up on one node.</span></li>
+        <li><span><b>Relationships</b> point at node ids in <code>from</code> and <code>to</code>: nodes in the same batch, or already in the brain.</span></li>
+        <li class="no"><span><b>Names never merge.</b> Two nodes called "Ada Lovelace" with different ids stay two nodes. Matching by meaning is left for future matching rules.</span></li>
         <li><span><b>Labels</b> are PascalCase (<code>Person</code>), relationship types UPPER_SNAKE (<code>ABOUT</code>). Property values are strings, numbers, booleans or lists of one of those types.</span></li>
-        <li class="no"><span><b>Reserved:</b> labels starting with <code>System</code>, the label <code>Knowledge</code>, types starting with <code>SYSTEM_</code> and properties starting with <code>bb_</code> are rejected with 400.</span></li>
+        <li class="no"><span><b>Reserved:</b> labels starting with <code>System</code>, the labels <code>Knowledge</code> and <code>Device</code>, types starting with <code>SYSTEM_</code>, the type <code>REGISTERED</code> and properties starting with <code>bb_</code> are rejected with 400.</span></li>
         <li><span><b>Contradictions are kept, not overwritten.</b> If <code>born</code> already says 1815 and you send 1816, the stored value stays and the brain records an open conflict.</span></li>
         <li><span>Default limits per batch: 2,000 nodes and 5,000 relationships (413 above that).</span></li>
       </ul>
@@ -335,9 +334,9 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     <div class="two">
       <pre>{
   <span class="k">"statusCode"</span>: <span class="n">409</span>,
-  <span class="k">"code"</span>: <span class="s">"BATCH_ID_REUSED"</span>,
+  <span class="k">"code"</span>: <span class="s">"CONFLICT"</span>,
   <span class="k">"error"</span>: <span class="s">"Conflict"</span>,
-  <span class="k">"message"</span>: <span class="s">"This batchId was already used for a different payload"</span>,
+  <span class="k">"message"</span>: <span class="s">"This person is already registered to another account"</span>,
   <span class="k">"requestId"</span>: <span class="s">"req-1f"</span>
 }</pre>
       <p class="lead">Branch on <code>code</code>, not on <code>message</code>. Include <code>requestId</code> when reporting a problem; the server logs it with every line about that request. 503 responses carry a <code>Retry-After</code> header in seconds.</p>
@@ -350,13 +349,12 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
           <tr><td>401</td><td>UNAUTHENTICATED</td><td>Token missing, malformed, expired or revoked. Refresh the Firebase ID token and retry once.</td></tr>
           <tr><td>403</td><td>FORBIDDEN</td><td>Signed in but not allowed: not on the allow-list, not a member yet, or the device belongs to someone else.</td></tr>
           <tr><td>403</td><td>DEVICE_INACTIVE</td><td>The device was deactivated. Register it again to reactivate.</td></tr>
-          <tr><td>404</td><td>NOT_FOUND</td><td>Unknown device or batch.</td></tr>
-          <tr><td>409</td><td>CONFLICT</td><td>Device id registered to another user, or pull cursor ahead of the server.</td></tr>
-          <tr><td>409</td><td>BATCH_ID_REUSED</td><td>Same batch id, different payload. Use a new batch id.</td></tr>
+          <tr><td>404</td><td>NOT_FOUND</td><td>Unknown device.</td></tr>
+          <tr><td>409</td><td>CONFLICT</td><td>Device id registered to another user, Person id claimed by another account, or pull cursor ahead of the server.</td></tr>
           <tr><td>413</td><td>PAYLOAD_TOO_LARGE</td><td>Body or batch over the limits. Split it into smaller batches.</td></tr>
-          <tr><td>503</td><td>QUEUE_FULL</td><td>The server is busy. Wait for <code>Retry-After</code> and retry with the same batch id.</td></tr>
+          <tr><td>503</td><td>QUEUE_FULL</td><td>The server is busy. Wait for <code>Retry-After</code> and send the same push again.</td></tr>
           <tr><td>503</td><td>SHUTTING_DOWN / NOT_READY</td><td>Restarting or starting up. Retry after the delay.</td></tr>
-          <tr><td>500</td><td>DATABASE_ERROR / INTERNAL</td><td>Server-side failure; a push is recorded as FAILED and nothing was applied. Retry later with the same batch id.</td></tr>
+          <tr><td>500</td><td>DATABASE_ERROR / INTERNAL</td><td>Server-side failure; nothing was applied. Send the same push again later.</td></tr>
         </tbody>
       </table>
     </div>
@@ -373,7 +371,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
       <li><span>Get a fresh ID token from the Firebase SDK before each call (it caches and refreshes automatically). On 401, force a refresh once.</span></li>
       <li><span>Pick a stable <code>deviceId</code> per installation and register on every app start; registering is idempotent and reactivates a deactivated device.</span></li>
       <li><span>Send the FCM token after registering and whenever the SDK reports a new one.</span></li>
-      <li><span>Store <code>idMappings</code> from push responses and <code>toVersion</code> from pulls. Pull on app start, on <code>GRAPH_UPDATED</code>, and periodically as a fallback, because background pushes can be delayed or dropped.</span></li>
+      <li><span>Store <code>toVersion</code> from pulls. Pull on app start, on <code>GRAPH_UPDATED</code>, and periodically as a fallback, because background pushes can be delayed or dropped.</span></li>
     </ul>
   </section>
 
@@ -395,7 +393,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     'New device: 201 with the device record. A re-registration of a known device returns 200.',
     'The app hands over its FCM registration token so the server can nudge it later. The token is never returned or logged.',
     'The app pushes a batch of new knowledge with a fresh batchId.',
-    'The batch is committed in one transaction. The response holds the new graph version and the central ids for the app’s local ids.',
+    'The batch is committed in one transaction. The response holds the new graph version and how many nodes were created, merged or unchanged.',
     'Big Brain tells every other device of the brain that the graph moved. The message holds only the version number.',
     'Phone B pulls everything after the version it already has.',
     'Phone B receives the new nodes and relationships, and stores toVersion as its next cursor.',
@@ -429,23 +427,25 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     log.prepend(e);
     while (log.children.length > 6) log.lastChild.remove();
   }
+  let owners = 1;
   function pushNew() {
-    n++; version++;
+    n++; version++; owners = 1;
     last = { id: `batch-${String(n).padStart(3, '0')}`, v: version };
     gv.textContent = version;
-    add('', '200', `New batch <code>${last.id}</code> committed. <code>duplicate: false</code>, <code>graphVersion: ${version}</code>.`);
+    add('', '200', `<code>${last.id}</code>: 3 nodes created. <code>changed: true</code>, <code>graphVersion: ${version}</code>.`);
   }
   document.getElementById('i-new').addEventListener('click', pushNew);
   document.getElementById('i-retry').addEventListener('click', () => {
     if (!last) return pushNew();
-    add('dup', '200', `Same <code>${last.id}</code> again. Stored result returned: <code>duplicate: true</code>, <code>graphVersion: ${last.v}</code>. Nothing changed.`);
+    add('dup', '200', `<code>${last.id}</code> again: 3 nodes unchanged. <code>changed: false</code>, <code>graphVersion: ${last.v}</code>.`);
   });
   document.getElementById('i-reuse').addEventListener('click', () => {
     if (!last) return pushNew();
-    add('err', '409', `<code>${last.id}</code> with different content. <code>BATCH_ID_REUSED</code>; the graph is untouched.`);
+    owners++;
+    add('dup', '200', `Same nodes from another account: unchanged, <code>changed: false</code>. Their <code>bb_owners</code> now list ${owners} accounts.`);
   });
   pushNew();
-  add('dup', '200', `Same <code>batch-001</code> again. Stored result returned: <code>duplicate: true</code>, <code>graphVersion: 7</code>. Nothing changed.`);
+  add('dup', '200', `<code>batch-001</code> again: 3 nodes unchanged. <code>changed: false</code>, <code>graphVersion: 7</code>.`);
 
   /* ---------- cursor pull animation ---------- */
   const track = document.getElementById('track');
@@ -507,25 +507,22 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   const EPS = [
     { g: 'Health', m: 'GET', p: '/health', auth: 'public', d: 'Liveness. Answers as long as the process runs. Use it to check that the phone can reach the server and trusts its certificate.', res: '{ "status": "ok", "uptimeSeconds": 5231.4 }', codes: ['200'] },
     { g: 'Health', m: 'GET', p: '/ready', auth: 'public', d: 'Readiness. 503 while starting, shutting down, or when the database is not open.', res: '{ "status": "ready",\n  "database": { "ready": true, "openedAt": "…" },\n  "queue": { "waiting": 0, "running": 0, "maxPending": 100, … },\n  "notificationsInFlight": 0, "shuttingDown": false }', codes: ['200', '503'] },
-    { g: 'Devices', m: 'POST', p: '/api/v1/devices/register', d: 'Register this installation for the signed-in user, or re-register it (updates name, version and push token, and reactivates it). The first registration also makes the user a member of the brain.', req: '{ "deviceId": "iphone-7f3a", "name": "Maya\'s iPhone",\n  "platform": "ios", "appVersion": "1.4.0",\n  "pushToken": "optional FCM token" }', res: DEVICE, codes: ['201 new', '200 known', '400', '401', '403', '409 owned by another user'] },
+    { g: 'Devices', m: 'POST', p: '/api/v1/devices/register', d: 'Register this installation for the signed-in user, or re-register it (updates name, version and push token, and reactivates it). The first registration also makes the user a member of the brain. The optional personId is the id of this user\'s Person node: once that node is in the brain, all their devices hang off it as (:Person)-[:REGISTERED]->(:Device).', req: '{ "deviceId": "iphone-7f3a", "name": "Maya\'s iPhone",\n  "platform": "ios", "appVersion": "1.4.0",\n  "pushToken": "optional FCM token",\n  "personId": "optional Person node id" }', res: DEVICE, codes: ['201 new', '200 known', '400', '401', '403', '409 device owned by another user', '409 Person claimed by another account'] },
     { g: 'Devices', m: 'GET', p: '/api/v1/devices', d: 'List your own devices. Add ?includeInactive=true to include deactivated ones.', res: '{ "devices": [ Device, … ] }', codes: ['200', '401', '403'] },
     { g: 'Devices', m: 'GET', p: '/api/v1/devices/{id}', d: 'One of your devices. Another user\'s device gives 403, an unknown id 404.', res: DEVICE, codes: ['200', '401', '403', '404'] },
     { g: 'Devices', m: 'PATCH', p: '/api/v1/devices/{id}', d: 'Change the display name or app version. At least one field.', req: '{ "name": "Work iPhone", "appVersion": "1.5.0" }', res: 'Device', codes: ['200', '400', '403', '404'] },
     { g: 'Devices', m: 'PUT', p: '/api/v1/devices/{id}/push-token', d: 'Set or replace the FCM registration token. If another device held the same token, it is removed there. The token is never returned; Device shows hasPushToken instead.', req: '{ "pushToken": "fcm-registration-token" }', res: 'Device', codes: ['200', '400', '403 incl. DEVICE_INACTIVE', '404'] },
     { g: 'Devices', m: 'DELETE', p: '/api/v1/devices/{id}', d: 'Deactivate a device: it stops syncing and receiving pushes, and its token is cleared. History and contributed knowledge stay. Register again to reactivate.', res: '{ …Device, "active": false, "deactivatedAt": "…" }', codes: ['200', '403', '404'] },
-    { g: 'Sync', m: 'POST', p: '/api/v1/sync/push', d: 'Submit a batch of nodes and relationships. Processed synchronously in one transaction and idempotent per deviceId + batchId. See the anatomy below.', req: '{ "deviceId", "batchId", "sequence", "timestamp",\n  "nodes": [ … ], "relationships": [ … ],\n  "source"?: { … }, "provenance"?: { … } }', res: `{ "deviceId": "iphone-7f3a", "batchId": "0b8e…",
-  "status": "COMMITTED", "duplicate": false,
+    { g: 'Sync', m: 'POST', p: '/api/v1/sync/push', d: 'Submit a batch of nodes and relationships. Processed synchronously in one transaction. Nodes merge on their id; re-sending a push changes nothing. See the anatomy below.', req: '{ "deviceId", "batchId", "sequence", "timestamp",\n  "nodes": [ … ], "relationships": [ … ],\n  "source"?: { … }, "provenance"?: { … } }', res: `{ "deviceId": "iphone-7f3a", "batchId": "0b8e…",
+  "status": "COMMITTED",
   "graphVersion": 7, "changed": true,
   "stats": { "nodesCreated": 2, "nodesMerged": 0, "nodesUnchanged": 0,
     "relationshipsCreated": 1, "relationshipsMerged": 0,
     "relationshipsUnchanged": 0,
     "relationshipsDeduplicatedInBatch": 0, "conflicts": 0 },
-  "idMappings": [ { "localId": "p1", "id": "k_3f9a…" },
-                  { "localId": "n1", "id": "n_6c1e…" } ],
-  "committedAt": "2026-11-29T09:12:00.412Z" }`, codes: ['200', '400', '401', '403', '409 BATCH_ID_REUSED', '413', '503'] },
-    { g: 'Sync', m: 'GET', p: '/api/v1/sync/status/{batchId}?deviceId=…', d: 'Status of a batch you sent: COMMITTED with the stored result, or FAILED with an error code. Useful after a timeout, to see whether the push landed.', res: '{ "deviceId", "batchId", "status": "COMMITTED",\n  "sequence": 42, "receivedAt": "…", "committedAt": "…",\n  "graphVersion": 7, "errorCode": null, "result": SyncResult }', codes: ['200', '403', '404'] },
-    { g: 'Sync', m: 'GET', p: '/api/v1/sync/pull?deviceId=…&since=…&limit=…', d: 'Nodes and relationships changed after version since, up to limit versions (max SYNC_PULL_MAX_VERSIONS). Internal bb_ properties are removed. Also records lastPulledVersion on the device.', res: '{ "since": 6, "toVersion": 7, "currentVersion": 7, "hasMore": false,\n  "nodes": [ { "id": "k_3f9a…", "key": { "namespace": "wikidata", "id": "Q7259" },\n      "labels": ["Person"], "properties": { "name": "Ada Lovelace", "born": 1815 },\n      "version": 7, "localId": null } ],\n  "relationships": [ { "id": "r_…", "type": "ABOUT",\n      "startId": "n_6c1e…", "endId": "k_3f9a…", "properties": {}, "version": 7 } ] }', codes: ['200', '403', '409 cursor ahead'] },
-    { g: 'Brain', m: 'GET', p: '/api/v1/brain/status', d: 'A summary of the shared brain. Needs membership, so register a device first.', res: '{ "brainId": "default", "graphVersion": 7,\n  "lastCommittedAt": "…", "knowledge": { "nodes": 1284, "relationships": 3310 },\n  "members": 2, "activeDevices": 3, "committedBatches": 57, "openConflicts": 1 }', codes: ['200', '401', '403'] },
+  "committedAt": "2026-11-29T09:12:00.412Z" }`, codes: ['200', '400', '401', '403', '413', '503'] },
+    { g: 'Sync', m: 'GET', p: '/api/v1/sync/pull?deviceId=…&since=…&limit=…', d: 'Nodes and relationships changed after version since, up to limit versions (max SYNC_PULL_MAX_VERSIONS). Internal bb_ properties are removed. Also records lastPulledVersion on the device.', res: '{ "since": 6, "toVersion": 7, "currentVersion": 7, "hasMore": false,\n  "nodes": [ { "id": "ada-lovelace",\n      "labels": ["Person"], "properties": { "name": "Ada Lovelace", "born": 1815 },\n      "version": 7 } ],\n  "relationships": [ { "id": "r_…", "type": "HAS_SKILL",\n      "startId": "ada-lovelace", "endId": "Skill:mathematics", "properties": {}, "version": 7 } ] }', codes: ['200', '403', '409 cursor ahead'] },
+    { g: 'Brain', m: 'GET', p: '/api/v1/brain/status', d: 'A summary of the shared brain. Needs membership, so register a device first.', res: '{ "brainId": "default", "graphVersion": 7,\n  "lastCommittedAt": "…", "knowledge": { "nodes": 1284, "relationships": 3310 },\n  "members": 2, "activeDevices": 3, "openConflicts": 1 }', codes: ['200', '401', '403'] },
   ];
   const idx = document.getElementById('index'), eps = document.getElementById('eps');
   let grp = '';

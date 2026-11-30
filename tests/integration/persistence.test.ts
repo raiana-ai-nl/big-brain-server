@@ -8,17 +8,17 @@ const run = (mode: 'write' | 'read', dbPath: string) =>
   JSON.parse(execFileSync(process.execPath, ['--import', 'tsx', child, mode, dbPath], { encoding: 'utf8', timeout: 60_000 }));
 
 describe('persistence and shutdown', () => {
-  it('persists knowledge, devices and idempotency records across application restarts', () => {
+  it('persists knowledge and devices across application restarts', () => {
     const dbPath = path.join(tempDir(), 'relate');
     const written = run('write', dbPath);
     expect(written.push).toMatchObject({ status: 'COMMITTED', graphVersion: 1 });
 
     const read = run('read', dbPath);
     expect(read.status).toMatchObject({ graphVersion: 1, knowledge: { nodes: 2, relationships: 1 }, activeDevices: 1 });
-    // The idempotency record survived the restart: same result, flagged duplicate.
-    expect(read.again).toEqual({ ...written.push, duplicate: true });
+    // The knowledge survived the restart: re-sending the batch finds everything already there.
+    expect(read.again).toMatchObject({ changed: false, graphVersion: 1, stats: { nodesUnchanged: 2, relationshipsUnchanged: 1 } });
     expect(read.pull.nodes).toHaveLength(2);
-    expect(read.pull.nodes.every((n: { localId: string | null }) => n.localId !== null)).toBe(true);
+    expect(read.pull.nodes.map((n: { id: string }) => n.id).sort()).toEqual(['Concept:analytical engine', 'ada-lovelace']);
   });
 
   it('shuts down gracefully: in-flight work completes, then new work is refused', async () => {
@@ -31,7 +31,7 @@ describe('persistence and shutdown', () => {
         headers: auth('alice'),
         payload: batch(deviceId, `b${i}`, {
           sequence: i,
-          nodes: [{ localId: `n${i}`, labels: ['Note'], properties: { i } }],
+          nodes: [{ id: `n${i}`, labels: ['Note'], properties: { i } }],
           relationships: [],
         }),
       }),

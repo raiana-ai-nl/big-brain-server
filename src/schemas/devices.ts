@@ -1,5 +1,6 @@
 import { Type, type Static } from 'typebox';
 import { Identifier } from './common.js';
+import { NodeId } from './sync.js';
 
 export const Platform = Type.Union([
   Type.Literal('ios'),
@@ -21,6 +22,8 @@ export const RegisterDeviceBody = Type.Object(
     platform: Platform,
     appVersion: Type.Optional(AppVersion),
     pushToken: Type.Optional(PushToken),
+    /** Id of this user's Person node in their graph; their devices hang off it with REGISTERED. */
+    personId: Type.Optional(NodeId),
   },
   { additionalProperties: false },
 );

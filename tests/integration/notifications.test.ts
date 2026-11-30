@@ -35,11 +35,11 @@ describe('push notifications', () => {
     expect(JSON.stringify(sent)).not.toContain('Ada');
   });
 
-  it('does not notify for duplicate or no-op batches', async () => {
+  it('does not notify for re-sent or no-op batches', async () => {
     const sender = await registerDevice(ctx.app, 'alice');
     await registerDevice(ctx.app, 'bob', { pushToken: token('bob') });
     await push('alice', batch(sender.deviceId, 'b1'));
-    await push('alice', batch(sender.deviceId, 'b1')); // duplicate
+    await push('alice', batch(sender.deviceId, 'b1')); // re-sent
     await push('alice', { ...batch(sender.deviceId, 'b2', { sequence: 2 }), relationships: [] }); // nothing new
     await ctx.app.services.notifications.drain();
     expect(ctx.push.sent).toHaveLength(1);

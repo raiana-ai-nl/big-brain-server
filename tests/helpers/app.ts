@@ -73,14 +73,20 @@ let deviceCounter = 0;
 export async function registerDevice(
   app: App,
   user: keyof typeof USERS,
-  overrides: Partial<{ deviceId: string; name: string; platform: string; pushToken: string }> = {},
+  overrides: Partial<{ deviceId: string; name: string; platform: string; pushToken: string; personId: string }> = {},
 ) {
   const deviceId = overrides.deviceId ?? `dev-${user}-${++deviceCounter}`;
   const res = await app.inject({
     method: 'POST',
     url: '/api/v1/devices/register',
     headers: auth(user),
-    payload: { deviceId, name: overrides.name ?? `${user}'s phone`, platform: overrides.platform ?? 'ios', ...(overrides.pushToken ? { pushToken: overrides.pushToken } : {}) },
+    payload: {
+      deviceId,
+      name: overrides.name ?? `${user}'s phone`,
+      platform: overrides.platform ?? 'ios',
+      ...(overrides.pushToken ? { pushToken: overrides.pushToken } : {}),
+      ...(overrides.personId ? { personId: overrides.personId } : {}),
+    },
   });
   if (res.statusCode !== 201 && res.statusCode !== 200) throw new Error(`register failed: ${res.statusCode} ${res.body}`);
   return { deviceId, body: res.json() };
@@ -93,10 +99,10 @@ export function batch(deviceId: string, batchId: string, overrides: Record<strin
     sequence: 1,
     timestamp: '2026-11-28T12:00:00Z',
     nodes: [
-      { localId: 'p1', labels: ['Person'], key: { namespace: 'email', id: 'ada@example.com' }, properties: { name: 'Ada Lovelace', born: 1815 } },
-      { localId: 'c1', labels: ['Concept'], properties: { name: 'Analytical Engine' } },
+      { id: 'ada-lovelace', labels: ['Person'], properties: { name: 'Ada Lovelace', born: 1815 } },
+      { id: 'Concept:analytical engine', labels: ['Concept'], properties: { name: 'Analytical Engine' } },
     ],
-    relationships: [{ type: 'WROTE_ABOUT', from: { localId: 'p1' }, to: { localId: 'c1' }, properties: { year: 1843 } }],
+    relationships: [{ type: 'WROTE_ABOUT', from: 'ada-lovelace', to: 'Concept:analytical engine', properties: { year: 1843 } }],
     source: { app: 'test-suite' },
     ...overrides,
   };
