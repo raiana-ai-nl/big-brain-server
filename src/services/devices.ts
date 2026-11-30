@@ -4,7 +4,7 @@ import type { Device, Platform, RegisterDeviceBody, UpdateDeviceBody } from '../
 import type { VerifiedIdentity } from '../types/identity.js';
 import type { DatabaseService, Tx } from './database.js';
 
-/** Raw SystemDevice properties as stored in Relate. */
+/** Raw Device properties as stored in Relate. */
 interface DeviceRow {
   deviceId: string;
   ownerUid: string;
@@ -53,7 +53,7 @@ export async function loadOwnedDevice(
   deviceId: string,
   options: { requireActive: boolean },
 ): Promise<DeviceRow> {
-  const row = await tx.one<{ d: DeviceRow }>(`MATCH (d:SystemDevice {deviceId: $deviceId}) RETURN ${DEVICE_RETURN}`, {
+  const row = await tx.one<{ d: DeviceRow }>(`MATCH (d:Device {deviceId: $deviceId}) RETURN ${DEVICE_RETURN}`, {
     deviceId,
   });
   if (!row) throw notFound(`Device ${deviceId} is not registered`);
@@ -62,6 +62,16 @@ export async function loadOwnedDevice(
     throw new AppError(403, 'DEVICE_INACTIVE', 'This device has been deactivated; register it again to reactivate');
   }
   return row.d;
+}
+
+/** Hang the user's devices off their Person node, (:Person)-[:REGISTERED]->(:Device), once that node is in the brain. */
+export async function linkDevicesToPerson(tx: Tx, uid: string): Promise<void> {
+  await tx.query(
+    `MATCH (u:SystemUser {uid: $uid})-[:SYSTEM_OWNS]->(d:Device)
+     MATCH (p:Knowledge {bb_id: u.personId})
+     MERGE (p)-[:REGISTERED]->(d)`,
+    { uid },
+  );
 }
 
 export class DeviceService {
@@ -94,12 +104,13 @@ export class DeviceService {
     return this.db.write('devices.register', async (tx) => {
       await this.upsertMember(tx, identity, now);
 
-      const existing = await tx.one<{ d: DeviceRow }>(`MATCH (d:SystemDevice {deviceId: $deviceId}) RETURN ${DEVICE_RETURN}`, {
+      const existing = await tx.one<{ d: DeviceRow }>(`MATCH (d:Device {deviceId: $deviceId}) RETURN ${DEVICE_RETURN}`, {
         deviceId: body.deviceId,
       });
       if (existing && existing.d.ownerUid !== identity.uid) {
         throw conflict('This device id is already registered to another user');
       }
+      if (body.personId !== undefined) await this.claimPerson(tx, identity.uid, body.personId);
 
       if (body.pushToken) await this.releaseTokenFromOtherDevices(tx, body.pushToken, body.deviceId);
 
@@ -118,13 +129,14 @@ export class DeviceService {
 
       const row = await tx.one<{ d: DeviceRow }>(
         `MATCH (u:SystemUser {uid: $uid})
-         MERGE (d:SystemDevice {deviceId: $deviceId})
+         MERGE (d:Device {deviceId: $deviceId})
            ON CREATE SET d.ownerUid = $uid, d.registeredAt = $now
          SET d += $props
          MERGE (u)-[:SYSTEM_OWNS]->(d)
          RETURN ${DEVICE_RETURN}`,
         { uid: identity.uid, deviceId: body.deviceId, now, props },
       );
+      await linkDevicesToPerson(tx, identity.uid);
       this.log.info({ deviceId: body.deviceId, uid: identity.uid, created: !existing }, 'Device registered');
       return { device: toDevice(row!.d), created: !existing };
     });
@@ -133,7 +145,7 @@ export class DeviceService {
   async list(uid: string, includeInactive: boolean): Promise<Device[]> {
     const rows = await this.db.read('devices.list', (tx) =>
       tx.query<{ d: DeviceRow }>(
-        `MATCH (d:SystemDevice {ownerUid: $uid}) WHERE $all OR d.active = true
+        `MATCH (d:Device {ownerUid: $uid}) WHERE $all OR d.active = true
          RETURN ${DEVICE_RETURN} ORDER BY d.registeredAt`,
         { uid, all: includeInactive },
       ),
@@ -153,7 +165,7 @@ export class DeviceService {
       if (body.name !== undefined) props.name = body.name;
       if (body.appVersion !== undefined) props.appVersion = body.appVersion;
       const row = await tx.one<{ d: DeviceRow }>(
-        `MATCH (d:SystemDevice {deviceId: $deviceId}) SET d += $props RETURN ${DEVICE_RETURN}`,
+        `MATCH (d:Device {deviceId: $deviceId}) SET d += $props RETURN ${DEVICE_RETURN}`,
         { deviceId, props },
       );
       return toDevice(row!.d);
@@ -167,7 +179,7 @@ export class DeviceService {
       await loadOwnedDevice(tx, uid, deviceId, { requireActive: true });
       await this.releaseTokenFromOtherDevices(tx, pushToken, deviceId);
       const row = await tx.one<{ d: DeviceRow }>(
-        `MATCH (d:SystemDevice {deviceId: $deviceId})
+        `MATCH (d:Device {deviceId: $deviceId})
          SET d.pushToken = $pushToken, d.pushTokenUpdatedAt = $now, d.lastSeenAt = $now
          RETURN ${DEVICE_RETURN}`,
         { deviceId, pushToken, now },
@@ -183,7 +195,7 @@ export class DeviceService {
     return this.db.write('devices.deactivate', async (tx) => {
       await loadOwnedDevice(tx, uid, deviceId, { requireActive: false });
       const row = await tx.one<{ d: DeviceRow }>(
-        `MATCH (d:SystemDevice {deviceId: $deviceId})
+        `MATCH (d:Device {deviceId: $deviceId})
          SET d.active = false, d.deactivatedAt = coalesce(d.deactivatedAt, $now), d.pushToken = null
          RETURN ${DEVICE_RETURN}`,
         { deviceId, now },
@@ -209,10 +221,24 @@ export class DeviceService {
     );
   }
 
+  /** One account, one Person: 409 if another account claimed this id. A new id moves the devices over. */
+  private async claimPerson(tx: Tx, uid: string, personId: string): Promise<void> {
+    const taken = await tx.one(`MATCH (o:SystemUser {personId: $personId}) WHERE o.uid <> $uid RETURN o.uid AS uid`, {
+      personId,
+      uid,
+    });
+    if (taken) throw conflict('This person is already registered to another account');
+    await tx.query(
+      `MATCH (u:SystemUser {uid: $uid})-[:SYSTEM_OWNS]->(:Device)<-[r:REGISTERED]-(p) WHERE p.bb_id <> $personId DELETE r`,
+      { uid, personId },
+    );
+    await tx.query('MATCH (u:SystemUser {uid: $uid}) SET u.personId = $personId', { uid, personId });
+  }
+
   /** An FCM token identifies one app install; if another device record holds it, that record is stale. */
   private async releaseTokenFromOtherDevices(tx: Tx, pushToken: string, deviceId: string): Promise<void> {
     await tx.query(
-      `MATCH (o:SystemDevice {pushToken: $pushToken}) WHERE o.deviceId <> $deviceId SET o.pushToken = null`,
+      `MATCH (o:Device {pushToken: $pushToken}) WHERE o.deviceId <> $deviceId SET o.pushToken = null`,
       { pushToken, deviceId },
     );
   }

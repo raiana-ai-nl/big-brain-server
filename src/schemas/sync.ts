@@ -20,29 +20,10 @@ export const Properties = Type.Record(Type.String({ maxLength: 64 }), PropertyVa
 export type Properties = Static<typeof Properties>;
 
 /**
- * A stable identifier within a namespace, e.g. { namespace: "wikidata", id: "Q42" }
- * or { namespace: "isbn", id: "9780262033848" }. Nodes carrying the same
- * key are the same entity on every device. Names are never used as keys.
+ * A node's id in the phone's own graph, e.g. "Skill:neo4j" or "<personId>:role:0".
+ * The same id from any phone is the same node, and Big Brain keeps it as the node's id.
  */
-export const StableKey = Type.Object(
-  {
-    namespace: Type.String({ minLength: 1, maxLength: 64, pattern: '^[a-z][a-z0-9._-]*$' }),
-    id: Type.String({ minLength: 1, maxLength: 512 }),
-  },
-  { additionalProperties: false },
-);
-export type StableKey = Static<typeof StableKey>;
-
-/** Reference to a node: exactly one of localId (this device), key (stable) or id (central canonical id). */
-export const NodeRef = Type.Object(
-  {
-    localId: Type.Optional(Identifier),
-    key: Type.Optional(StableKey),
-    id: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-  },
-  { additionalProperties: false, minProperties: 1, maxProperties: 1 },
-);
-export type NodeRef = Static<typeof NodeRef>;
+export const NodeId = Type.String({ minLength: 1, maxLength: 512 });
 
 const Label = Type.String({ minLength: 1, maxLength: 64, pattern: '^[A-Z][A-Za-z0-9_]*$' });
 const RelType = Type.String({ minLength: 1, maxLength: 64, pattern: '^[A-Z][A-Z0-9_]*$' });
@@ -50,8 +31,7 @@ const Confidence = Type.Number({ minimum: 0, maximum: 1 });
 
 export const SyncNode = Type.Object(
   {
-    localId: Identifier,
-    key: Type.Optional(StableKey),
+    id: NodeId,
     labels: Type.Array(Label, { minItems: 1, maxItems: 10, uniqueItems: true }),
     properties: Type.Optional(Properties),
     confidence: Type.Optional(Confidence),
@@ -60,12 +40,12 @@ export const SyncNode = Type.Object(
 );
 export type SyncNode = Static<typeof SyncNode>;
 
+/** `from` and `to` are node ids, from this batch or already in the brain. */
 export const SyncRelationship = Type.Object(
   {
-    localId: Type.Optional(Identifier),
     type: RelType,
-    from: NodeRef,
-    to: NodeRef,
+    from: NodeId,
+    to: NodeId,
     properties: Type.Optional(Properties),
     confidence: Type.Optional(Confidence),
   },
@@ -82,14 +62,15 @@ const Metadata = Type.Record(
 export const SyncPushBody = Type.Object(
   {
     deviceId: Identifier,
+    /** The client's name for this push; echoed back and logged, not stored. */
     batchId: Identifier,
     sequence: Type.Integer({ minimum: 0 }),
     timestamp: Type.String({ format: 'date-time' }),
     nodes: Type.Array(SyncNode, { maxItems: 100_000 }),
     relationships: Type.Array(SyncRelationship, { maxItems: 100_000 }),
-    /** Where the knowledge came from (app, model, import, ...). Stored with the batch. */
+    /** Where the knowledge came from (app, model, import, ...). Logged, not stored. */
     source: Type.Optional(Metadata),
-    /** Free-form provenance (e.g. document id, conversation id). Stored with the batch. */
+    /** Free-form provenance (e.g. document id, conversation id). Accepted, not stored. */
     provenance: Type.Optional(Metadata),
   },
   { additionalProperties: false },
@@ -113,35 +94,15 @@ export const SyncResult = Type.Object(
     deviceId: Type.String(),
     batchId: Type.String(),
     status: Type.Literal('COMMITTED'),
-    /** True when this batch had already been committed and the stored result is returned. */
-    duplicate: Type.Boolean(),
     graphVersion: Type.Integer(),
     /** True when this batch changed the central graph (and advanced graphVersion). */
     changed: Type.Boolean(),
     stats: SyncStats,
-    /** Device-local node ids mapped to central canonical ids. */
-    idMappings: Type.Array(Type.Object({ localId: Type.String(), id: Type.String() })),
     committedAt: Type.String({ format: 'date-time' }),
   },
   { $id: 'SyncResult' },
 );
 export type SyncResult = Static<typeof SyncResult>;
-
-export const BatchStatus = Type.Object({
-  deviceId: Type.String(),
-  batchId: Type.String(),
-  status: Type.Union([Type.Literal('COMMITTED'), Type.Literal('FAILED')]),
-  sequence: Type.Integer(),
-  receivedAt: Type.String(),
-  committedAt: Type.Union([Type.String(), Type.Null()]),
-  graphVersion: Type.Union([Type.Integer(), Type.Null()]),
-  errorCode: Type.Union([Type.String(), Type.Null()]),
-  result: Type.Union([Type.Ref('SyncResult'), Type.Null()]),
-});
-export type BatchStatus = Static<typeof BatchStatus>;
-
-export const BatchStatusParams = Type.Object({ batchId: Identifier });
-export const DeviceQuery = Type.Object({ deviceId: Identifier }, { additionalProperties: false });
 
 export const PullQuery = Type.Object(
   {
@@ -155,12 +116,9 @@ export type PullQuery = Static<typeof PullQuery>;
 
 export const PulledNode = Type.Object({
   id: Type.String(),
-  key: Type.Union([StableKey, Type.Null()]),
   labels: Type.Array(Type.String()),
   properties: Type.Record(Type.String(), Type.Unknown()),
   version: Type.Integer(),
-  /** This device's local id for the node, when it has one. */
-  localId: Type.Union([Type.String(), Type.Null()]),
 });
 export type PulledNode = Static<typeof PulledNode>;
 
@@ -192,7 +150,6 @@ export const BrainStatus = Type.Object({
   knowledge: Type.Object({ nodes: Type.Integer(), relationships: Type.Integer() }),
   members: Type.Integer(),
   activeDevices: Type.Integer(),
-  committedBatches: Type.Integer(),
   openConflicts: Type.Integer(),
 });
 export type BrainStatus = Static<typeof BrainStatus>;

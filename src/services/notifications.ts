@@ -65,7 +65,7 @@ export class NotificationService {
   async sendToDevices(deviceIds: string[], payload: PushPayload): Promise<DispatchSummary> {
     const targets = await this.db.read('notifications.targets.devices', (tx) =>
       tx.query<{ deviceId: string; pushToken: string }>(
-        `MATCH (d:SystemDevice) WHERE d.deviceId IN $ids AND d.active = true AND d.pushToken IS NOT NULL
+        `MATCH (d:Device) WHERE d.deviceId IN $ids AND d.active = true AND d.pushToken IS NOT NULL
          RETURN d.deviceId AS deviceId, d.pushToken AS pushToken`,
         { ids: deviceIds },
       ),
@@ -77,7 +77,7 @@ export class NotificationService {
   async sendToBrain(brainId: string, payload: PushPayload, options: { excludeDeviceId?: string } = {}): Promise<DispatchSummary> {
     const rows = await this.db.read('notifications.targets.brain', (tx) =>
       tx.query<{ deviceId: string; pushToken: string; uid: string; email: string | null; emailVerified: boolean | null }>(
-        `MATCH (:SystemBrain {brainId: $brainId})<-[:SYSTEM_MEMBER_OF]-(u:SystemUser)-[:SYSTEM_OWNS]->(d:SystemDevice)
+        `MATCH (:SystemBrain {brainId: $brainId})<-[:SYSTEM_MEMBER_OF]-(u:SystemUser)-[:SYSTEM_OWNS]->(d:Device)
          WHERE d.active = true AND d.pushToken IS NOT NULL AND d.deviceId <> $exclude
          RETURN d.deviceId AS deviceId, d.pushToken AS pushToken, u.uid AS uid, u.email AS email, u.emailVerified AS emailVerified`,
         { brainId, exclude: options.excludeDeviceId ?? '' },
@@ -157,7 +157,7 @@ export class NotificationService {
     const now = new Date().toISOString();
     const rows = await this.db.write('notifications.removeInvalidTokens', (tx) =>
       tx.query<{ deviceId: string }>(
-        `MATCH (d:SystemDevice) WHERE d.pushToken IN $tokens
+        `MATCH (d:Device) WHERE d.pushToken IN $tokens
          SET d.pushToken = null, d.pushTokenInvalidatedAt = $now
          RETURN d.deviceId AS deviceId`,
         { tokens, now },

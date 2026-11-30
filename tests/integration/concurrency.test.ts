@@ -40,7 +40,7 @@ describe('serialised database access', () => {
           headers: auth(user),
           payload: batch(device.deviceId, `batch-${i}`, {
             sequence: i,
-            nodes: [{ localId: `n${i}`, labels: ['Note'], key: { namespace: 'test', id: `note-${i}` }, properties: { i } }],
+            nodes: [{ id: `note-${i}`, labels: ['Note'], properties: { i } }],
             relationships: [],
           }),
         });

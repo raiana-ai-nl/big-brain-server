@@ -57,20 +57,16 @@ if (!readOnly) {
   const payload = {
     deviceId, batchId, sequence: 1, timestamp: new Date().toISOString(),
     nodes: [
-      { localId: 'n1', labels: ['SmokeTest'], key: { namespace: 'smoke', id: deviceId }, properties: { createdBy: 'smoke-test' } },
-      { localId: 'n2', labels: ['SmokeTest'], properties: { note: 'second node' } },
+      { id: `${deviceId}:n1`, labels: ['SmokeTest'], properties: { createdBy: 'smoke-test' } },
+      { id: `${deviceId}:n2`, labels: ['SmokeTest'], properties: { note: 'second node' } },
     ],
-    relationships: [{ type: 'RELATES_TO', from: { localId: 'n1' }, to: { localId: 'n2' } }],
+    relationships: [{ type: 'RELATES_TO', from: `${deviceId}:n1`, to: `${deviceId}:n2` }],
     source: { app: 'smoke-test' },
   };
   const pushed = await call('POST', '/api/v1/sync/push', { body: payload });
   check('push batch', pushed.status === 200 && pushed.json.status === 'COMMITTED', `graphVersion ${pushed.json.graphVersion}`);
   const again = await call('POST', '/api/v1/sync/push', { body: payload });
-  check('re-push is idempotent', again.status === 200 && again.json.duplicate === true && again.json.graphVersion === pushed.json.graphVersion);
-  const reused = await call('POST', '/api/v1/sync/push', { body: { ...payload, sequence: 2 } });
-  check('reused batchId with different payload -> 409', reused.status === 409);
-  const status = await call('GET', `/api/v1/sync/status/${batchId}?deviceId=${deviceId}`);
-  check('batch status', status.status === 200 && status.json.status === 'COMMITTED');
+  check('re-push changes nothing', again.status === 200 && again.json.changed === false && again.json.graphVersion === pushed.json.graphVersion);
   const since = Math.max(0, pushed.json.graphVersion - 1);
   const pulled = await call('GET', `/api/v1/sync/pull?deviceId=${deviceId}&since=${since}`);
   check('pull since previous version', pulled.status === 200 && pulled.json.nodes.length >= 2, `${pulled.json.nodes?.length} nodes`);

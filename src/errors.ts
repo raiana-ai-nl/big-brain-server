@@ -9,7 +9,6 @@ export type ErrorCode =
   | 'VALIDATION_FAILED'
   | 'PAYLOAD_TOO_LARGE'
   | 'CONFLICT'
-  | 'BATCH_ID_REUSED'
   | 'DEVICE_INACTIVE'
   | 'QUEUE_FULL'
   | 'SHUTTING_DOWN'
