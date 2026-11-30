@@ -401,7 +401,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
       <div class="layer">
         <h3>Around the code<small>repo root</small></h3>
         <div class="cards">
-          <div class="card"><span class="file">Dockerfile · docker-compose.yml</span><h3>Container</h3><p>Multi-stage node:24-bookworm-slim build, non-root user, one service, /data volume, cert mount, secret.</p></div>
+          <div class="card"><span class="file">Dockerfile · docker-compose.yml</span><h3>Container</h3><p>Multi-stage node:24-trixie-slim build (glibc 2.41), non-root user, one service, /data volume, cert mount, secret.</p></div>
           <div class="card"><span class="file">scripts/generate-certs.sh</span><h3>Certificates</h3><p>mkcert (or openssl) certificate for the LAN IP, localhost and loopback, plus rootCA.pem for phones.</p></div>
           <div class="card"><span class="file">scripts/smoke-test.mjs</span><h3>Smoke test</h3><p>End-to-end checks against a running server with real Firebase tokens, TLS verification on.</p></div>
           <div class="card"><span class="file">tests/</span><h3>86 Vitest tests</h3><p>Unit tests plus integration tests through Fastify inject, child-process persistence and a real HTTPS server.</p></div>

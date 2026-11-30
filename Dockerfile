@@ -1,11 +1,12 @@
 # syntax=docker/dockerfile:1.7
 # Big Brain backend: one Node.js process with Relate embedded (native library via koffi).
-# Debian (glibc) base images: the prebuilt Relate binaries target linux-gnu x64/arm64.
+# Debian trixie (glibc 2.41) base images: the prebuilt Relate binaries target linux-gnu
+# x64/arm64, and relate-linux-x64 1.4.0 needs glibc >= 2.39 (bookworm has 2.36).
 
 ARG NODE_VERSION=24
 
 # ---- base: pnpm via corepack ---------------------------------------------------
-FROM node:${NODE_VERSION}-bookworm-slim AS base
+FROM node:${NODE_VERSION}-trixie-slim AS base
 ENV PNPM_HOME=/pnpm \
     PATH=/pnpm:$PATH \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -25,7 +26,7 @@ FROM base AS prod-deps
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store pnpm install --frozen-lockfile --prod
 
 # ---- runtime ------------------------------------------------------------------
-FROM node:${NODE_VERSION}-bookworm-slim AS runtime
+FROM node:${NODE_VERSION}-trixie-slim AS runtime
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8443 \
