@@ -166,7 +166,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <header class="hero">
     <span class="eyebrow">BigBrainServer · client API v1</span>
     <h1>Talking to the Big Brain</h1>
-    <p>How the iOS and Android apps sign in, register themselves, push the knowledge they learned, and pull what other devices added. Everything below matches the server's route schemas; the full OpenAPI document is served at <code>/docs</code> when API docs are on.</p>
+    <p>How the iOS and Android apps sign in, register themselves, push the graph they built, and learn about people who share a skill. Data only flows from the phone to the Big Brain; another person is revealed only when both accept a match. Everything below matches the server's route schemas; the full OpenAPI document is served at <code>/docs</code> when API docs are on.</p>
     <div class="basics">
       <div class="basic"><span class="k">Base URL</span><code>https://&lt;LAN-IP&gt;:8443/api/v1</code></div>
       <div class="basic"><span class="k">Auth</span><code>Authorization: Bearer &lt;Firebase ID token&gt;</code></div>
@@ -178,8 +178,8 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <!-- Sequence -->
   <section id="flow">
     <span class="eyebrow">The whole conversation</span>
-    <h2>From sign-in to a second phone catching up</h2>
-    <div class="panel seq" role="img" aria-label="Sequence diagram of Phone A signing in with Firebase, registering, storing its push token, pushing a batch, the server notifying Phone B through FCM, and Phone B pulling changes since its cursor.">
+    <h2>From sign-in to a match</h2>
+    <div class="panel seq" role="img" aria-label="Sequence diagram of Phone A signing in with Firebase, registering, storing its push token, pushing a batch, the server finding a match and notifying Phone B through FCM, and Phone B reading its matches.">
       <svg viewBox="0 0 820 520" xmlns="http://www.w3.org/2000/svg">
         <defs>
           <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z"/></marker>
@@ -202,9 +202,9 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
         <g class="msg"><line x1="90" y1="252" x2="518" y2="252"/><text x="100" y="246">PUT /devices/{id}/push-token</text></g>
         <g class="msg"><line x1="90" y1="300" x2="518" y2="300"/><text x="100" y="294">POST /sync/push  {batchId, nodes, relationships}</text></g>
         <g class="msg ret"><line x1="520" y1="328" x2="92" y2="328"/><text x="510" y="322" text-anchor="end">200 COMMITTED · graphVersion 7 · stats</text></g>
-        <g class="msg fb"><line x1="520" y1="370" x2="728" y2="370"/><text x="530" y="364">FCM data: GRAPH_UPDATED</text><text x="530" y="386" class="sub">{brainId, graphVersion: "7"}</text></g>
-        <g class="msg"><line x1="730" y1="430" x2="522" y2="430"/><text x="720" y="424" text-anchor="end">GET /sync/pull?since=6</text></g>
-        <g class="msg ret"><line x1="520" y1="470" x2="728" y2="470"/><text x="530" y="464">200 nodes, relationships</text><text x="530" y="486" class="sub">toVersion 7 · hasMore false</text></g>
+        <g class="msg fb"><line x1="520" y1="370" x2="728" y2="370"/><text x="530" y="364">FCM: MATCH_FOUND</text><text x="530" y="386" class="sub">{matchId} · "You have a new match"</text></g>
+        <g class="msg"><line x1="730" y1="430" x2="522" y2="430"/><text x="720" y="424" text-anchor="end">GET /matches</text></g>
+        <g class="msg ret"><line x1="520" y1="470" x2="728" y2="470"/><text x="530" y="464">200 matches</text><text x="530" y="486" class="sub">person hidden until both accept</text></g>
       </svg>
     </div>
     <p class="caption" id="cap" aria-live="polite"></p>
@@ -234,20 +234,40 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     </div>
   </section>
 
-  <!-- Cursor -->
-  <section id="cursor">
-    <span class="eyebrow">Catching up</span>
-    <h2>Pull with a version cursor</h2>
-    <p class="lead">Every committed change raises the graph version by one. A device remembers the last <code>toVersion</code> it received and asks for everything after it. Each response covers at most <code>SYNC_PULL_MAX_VERSIONS</code> versions (50 by default, or fewer with <code>limit</code>); keep pulling while <code>hasMore</code> is true. In this animation the window is 4 versions.</p>
-    <div class="panel" style="display:grid; gap:14px">
-      <div class="track" id="track"><div class="cursor" id="cur">since</div></div>
-      <div class="pull-out">
-        <pre id="preq"></pre>
-        <pre id="pres"></pre>
-      </div>
-      <div class="controls"><button class="btn" id="c-replay" type="button">Replay</button></div>
+  <!-- Matches -->
+  <section id="matches">
+    <span class="eyebrow">Finding people</span>
+    <h2>Matches: shared skills, mutual accept</h2>
+    <p class="lead">Right after every push, the server looks for other people whose <code>Person</code> shares at least one <code>Skill</code> with yours. Each pair gets one match. Nothing about the other person is shown until both of you accept.</p>
+    <div class="two">
+      <ul class="rules">
+        <li><span><b>1. Found.</b> Both people's devices get a <code>MATCH_FOUND</code> push with only a <code>matchId</code>. The server records that it was sent to each device.</span></li>
+        <li><span><b>2. Received.</b> The app confirms with <code>POST /matches/{id}/received</code> and its <code>deviceId</code>. The server records when.</span></li>
+        <li><span><b>3. Decide.</b> Each person calls <code>POST /matches/{id}/decision</code> with <code>{"accept": true}</code> or <code>false</code>. A decision is final.</span></li>
+        <li><span><b>4. Revealed.</b> When both accepted, both get <code>MATCH_ACCEPTED</code>, and <code>GET /matches/{id}</code> includes the other person's name, headline and skills.</span></li>
+        <li class="no"><span><b>A decline is never shown</b> to the other person. For them the match just stays pending.</span></li>
+        <li><span><b>No timer.</b> Matching runs after a push and a lost notification is not re-sent, so call <code>GET /matches</code> whenever the app opens.</span></li>
+      </ul>
+      <pre><span class="c">// GET /api/v1/matches/{id}, before both accepted</span>
+{
+  <span class="k">"id"</span>: <span class="s">"6f0c…"</span>,
+  <span class="k">"status"</span>: <span class="s">"PENDING"</span>,
+  <span class="k">"myDecision"</span>: <span class="s">"ACCEPTED"</span>,
+  <span class="k">"sharedSkills"</span>: [<span class="s">"Neo4j"</span>],
+  <span class="k">"createdAt"</span>: <span class="s">"2026-11-30T15:40:00.000Z"</span>,
+  <span class="k">"person"</span>: <span class="n">null</span>
+}
+
+<span class="c">// after both accepted</span>
+{
+  <span class="k">"status"</span>: <span class="s">"ACCEPTED"</span>,
+  <span class="k">"person"</span>: {
+    <span class="k">"name"</span>: <span class="s">"Ada Lovelace"</span>,
+    <span class="k">"headline"</span>: <span class="s">"Mathematician"</span>,
+    <span class="k">"skills"</span>: [<span class="s">"Mathematics"</span>, <span class="s">"Neo4j"</span>]
+  }, …
+}</pre>
     </div>
-    <p class="lead">A pull returns current state, not history: an entity changed in several versions appears once, at its latest version. Node ids come back exactly as the phones sent them. If <code>since</code> is ahead of the server (for example after a server restore), you get <code>409 CONFLICT</code>; pull again from <code>since=0</code>.</p>
   </section>
 
   <!-- Reference -->
@@ -303,27 +323,25 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     <h2>Signals, never data</h2>
     <div class="two">
       <div style="display:grid; gap:10px">
-        <p class="lead">FCM messages are data-only (on iOS: a background push with <code>content-available</code>). They tell the app that something happened; the app then calls the API to fetch the details over TLS with its own token. No knowledge ever travels through Google or Apple.</p>
+        <p class="lead">FCM messages carry an event name, a match id and a fixed, impersonal line of text. They tell the app that something happened; the app then calls the API to fetch the details over TLS with its own token. No names and no knowledge ever travel through Google or Apple.</p>
         <div class="table-wrap"><table style="min-width:0">
           <thead><tr><th>event</th><th>data</th></tr></thead>
           <tbody>
-            <tr><td>GRAPH_UPDATED</td><td><code>brainId</code>, <code>graphVersion</code>. Sent to the brain's other devices after a push changed the graph. Pull from your cursor.</td></tr>
-            <tr><td>SYNC_COMPLETED</td><td>Reserved for asynchronous processing. Not sent today, because pushes complete synchronously.</td></tr>
-            <tr><td>SYNC_FAILED</td><td>Reserved, as above.</td></tr>
-            <tr><td>KNOWLEDGE_REQUESTED</td><td>Reserved for the server asking a device to share something.</td></tr>
+            <tr><td>MATCH_FOUND</td><td><code>matchId</code>. Sent to both people when a new match is found. Shown as "You have a new match".</td></tr>
+            <tr><td>MATCH_ACCEPTED</td><td><code>matchId</code>. Sent to both people when the second one accepts. Shown as "Your match accepted".</td></tr>
           </tbody>
         </table></div>
       </div>
       <pre><span class="c">// what the app receives (all values are strings)</span>
 {
-  <span class="k">"event"</span>: <span class="s">"GRAPH_UPDATED"</span>,
-  <span class="k">"brainId"</span>: <span class="s">"default"</span>,
-  <span class="k">"graphVersion"</span>: <span class="s">"7"</span>
+  <span class="k">"event"</span>: <span class="s">"MATCH_FOUND"</span>,
+  <span class="k">"matchId"</span>: <span class="s">"6f0c…"</span>
 }
 
 <span class="c">// FCM options set by the server
-// android: priority high, collapse key "graph-updated"
-// apns:    apns-push-type background, priority 5</span></pre>
+// notification: title "Big Brain", body "You have a new match"
+// android: priority high
+// apns:    apns-push-type alert, priority 10</span></pre>
     </div>
   </section>
 
@@ -350,7 +368,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
           <tr><td>403</td><td>FORBIDDEN</td><td>Signed in but not allowed: not on the allow-list, not a member yet, or the device belongs to someone else.</td></tr>
           <tr><td>403</td><td>DEVICE_INACTIVE</td><td>The device was deactivated. Register it again to reactivate.</td></tr>
           <tr><td>404</td><td>NOT_FOUND</td><td>Unknown device.</td></tr>
-          <tr><td>409</td><td>CONFLICT</td><td>Device id registered to another user, Person id claimed by another account, or pull cursor ahead of the server.</td></tr>
+          <tr><td>409</td><td>CONFLICT</td><td>Device id registered to another user, Person id claimed by another account, or changing a match decision you already made.</td></tr>
           <tr><td>413</td><td>PAYLOAD_TOO_LARGE</td><td>Body or batch over the limits. Split it into smaller batches.</td></tr>
           <tr><td>503</td><td>QUEUE_FULL</td><td>The server is busy. Wait for <code>Retry-After</code> and send the same push again.</td></tr>
           <tr><td>503</td><td>SHUTTING_DOWN / NOT_READY</td><td>Restarting or starting up. Retry after the delay.</td></tr>
@@ -371,7 +389,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
       <li><span>Get a fresh ID token from the Firebase SDK before each call (it caches and refreshes automatically). On 401, force a refresh once.</span></li>
       <li><span>Pick a stable <code>deviceId</code> per installation and register on every app start; registering is idempotent and reactivates a deactivated device.</span></li>
       <li><span>Send the FCM token after registering and whenever the SDK reports a new one.</span></li>
-      <li><span>Store <code>toVersion</code> from pulls. Pull on app start, on <code>GRAPH_UPDATED</code>, and periodically as a fallback, because background pushes can be delayed or dropped.</span></li>
+      <li><span>Call <code>GET /matches</code> on app start and on <code>MATCH_FOUND</code> / <code>MATCH_ACCEPTED</code>, and confirm each push with <code>/received</code>. Pushes can be delayed or dropped, and the server does not re-send them.</span></li>
     </ul>
   </section>
 
@@ -394,9 +412,9 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     'The app hands over its FCM registration token so the server can nudge it later. The token is never returned or logged.',
     'The app pushes a batch of new knowledge with a fresh batchId.',
     'The batch is committed in one transaction. The response holds the new graph version and how many nodes were created, merged or unchanged.',
-    'Big Brain tells every other device of the brain that the graph moved. The message holds only the version number.',
-    'Phone B pulls everything after the version it already has.',
-    'Phone B receives the new nodes and relationships, and stores toVersion as its next cursor.',
+    'The push made a new match: Big Brain tells both people\u2019s devices. The message holds only a match id.',
+    'Phone B asks for its matches.',
+    'Phone B sees the shared skills. The other person stays hidden until both accept.',
   ];
   const groups = [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9], [10]];
   let si = msgs.length - 1, st = null, sPlaying = !reduce;
@@ -447,54 +465,6 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   pushNew();
   add('dup', '200', `<code>batch-001</code> again: 3 nodes unchanged. <code>changed: false</code>, <code>graphVersion: 7</code>.`);
 
-  /* ---------- cursor pull animation ---------- */
-  const track = document.getElementById('track');
-  const curEl = document.getElementById('cur');
-  const CURRENT = 11, TOTAL = 14, WIN = 4;
-  const cells = [];
-  for (let v = 1; v <= TOTAL; v++) {
-    const c = document.createElement('div'); c.className = 'v'; c.textContent = v; track.appendChild(c); cells.push(c);
-  }
-  const preq = document.getElementById('preq'), pres = document.getElementById('pres');
-  let timers = [];
-  function paint(since, to) {
-    cells.forEach((c, i) => {
-      const v = i + 1;
-      c.className = 'v' + (v > CURRENT ? ' future' : v <= since ? ' have' : v <= to ? ' win' : '');
-    });
-    const cellW = 100 / Array.from(getComputedStyle(track).gridTemplateColumns.split(' ')).length;
-    const cols = getComputedStyle(track).gridTemplateColumns.split(' ').length;
-    const idx = Math.max(0, since - 1);
-    const row = Math.floor(idx / cols);
-    curEl.style.left = (since === 0 ? 0 : ((idx % cols) + 1) * (100 / cols)) + '%';
-    curEl.style.top = (row * 50) + 'px';
-    curEl.textContent = `since=${since}`;
-  }
-  function frame(since) {
-    const to = Math.min(CURRENT, since + WIN);
-    paint(since, to);
-    preq.innerHTML = `<span class="c">// request</span>\nGET /api/v1/sync/pull?deviceId=pixel-2b&amp;since=${since}`;
-    pres.innerHTML = `<span class="c">// response</span>\n{ <span class="k">"since"</span>: <span class="n">${since}</span>, <span class="k">"toVersion"</span>: <span class="n">${to}</span>,\n  <span class="k">"currentVersion"</span>: <span class="n">${CURRENT}</span>, <span class="k">"hasMore"</span>: <span class="n">${to < CURRENT}</span>,\n  <span class="k">"nodes"</span>: [ … ], <span class="k">"relationships"</span>: [ … ] }`;
-    return to;
-  }
-  function run() {
-    timers.forEach(clearTimeout); timers = [];
-    let since = 2;
-    frame(since);
-    if (reduce) return;
-    const step = () => {
-      const to = Math.min(CURRENT, since + WIN);
-      timers.push(setTimeout(() => {
-        since = to; frame(since);
-        if (since < CURRENT) step();
-      }, 2200));
-    };
-    step();
-  }
-  document.getElementById('c-replay').addEventListener('click', run);
-  window.addEventListener('resize', () => frame(Number((curEl.textContent.split('=')[1]) || 2)));
-  run();
-
   /* ---------- endpoint reference ---------- */
   const DEVICE = `{
   "id": "iphone-7f3a", "name": "Maya's iPhone", "platform": "ios",
@@ -502,7 +472,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   "registeredAt": "2026-11-29T09:00:00.000Z",
   "lastSeenAt": "2026-11-29T09:12:00.000Z", "deactivatedAt": null,
   "hasPushToken": true, "pushTokenUpdatedAt": "2026-11-29T09:00:02.000Z",
-  "lastSequence": 42, "lastPushedVersion": 7, "lastPulledVersion": 6
+  "lastSequence": 42, "lastPushedVersion": 7
 }`;
   const EPS = [
     { g: 'Health', m: 'GET', p: '/health', auth: 'public', d: 'Liveness. Answers as long as the process runs. Use it to check that the phone can reach the server and trusts its certificate.', res: '{ "status": "ok", "uptimeSeconds": 5231.4 }', codes: ['200'] },
@@ -521,7 +491,10 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     "relationshipsUnchanged": 0,
     "relationshipsDeduplicatedInBatch": 0, "conflicts": 0 },
   "committedAt": "2026-11-29T09:12:00.412Z" }`, codes: ['200', '400', '401', '403', '413', '503'] },
-    { g: 'Sync', m: 'GET', p: '/api/v1/sync/pull?deviceId=…&since=…&limit=…', d: 'Nodes and relationships changed after version since, up to limit versions (max SYNC_PULL_MAX_VERSIONS). Internal bb_ properties are removed. Also records lastPulledVersion on the device.', res: '{ "since": 6, "toVersion": 7, "currentVersion": 7, "hasMore": false,\n  "nodes": [ { "id": "ada-lovelace",\n      "labels": ["Person"], "properties": { "name": "Ada Lovelace", "born": 1815 },\n      "version": 7 } ],\n  "relationships": [ { "id": "r_…", "type": "HAS_SKILL",\n      "startId": "ada-lovelace", "endId": "Skill:mathematics", "properties": {}, "version": 7 } ] }', codes: ['200', '403', '409 cursor ahead'] },
+    { g: 'Matches', m: 'GET', p: '/api/v1/matches', d: 'Your matches: people whose Person shares a Skill with yours. person stays null until both accepted.', res: '{ "matches": [ Match, … ] }', codes: ['200', '401', '403'] },
+    { g: 'Matches', m: 'GET', p: '/api/v1/matches/{id}', d: 'One match. Includes the other person (name, headline, skills) only when both accepted. 404 if you are not in it.', res: '{ "id": "6f0c…", "status": "PENDING", "myDecision": "PENDING",\n  "sharedSkills": ["Neo4j"], "createdAt": "…", "person": null }', codes: ['200', '401', '403', '404'] },
+    { g: 'Matches', m: 'POST', p: '/api/v1/matches/{id}/received', d: 'Confirm that this device received the push for a match. Safe to repeat; the first time is kept. 404 if that event was never sent to this device.', req: '{ "deviceId": "iphone-7f3a", "event": "MATCH_FOUND" }', res: '{ "deviceId": "iphone-7f3a", "event": "MATCH_FOUND",\n  "sentAt": "…", "receivedAt": "…" }', codes: ['200', '400', '403', '404'] },
+    { g: 'Matches', m: 'POST', p: '/api/v1/matches/{id}/decision', d: 'Accept or decline. Final: repeating the same answer is fine, changing it gives 409. When the second person accepts, both get MATCH_ACCEPTED.', req: '{ "accept": true }', res: 'Match', codes: ['200', '400', '404', '409 already decided'] },
     { g: 'Brain', m: 'GET', p: '/api/v1/brain/status', d: 'A summary of the shared brain. Needs membership, so register a device first.', res: '{ "brainId": "default", "graphVersion": 7,\n  "lastCommittedAt": "…", "knowledge": { "nodes": 1284, "relationships": 3310 },\n  "members": 2, "activeDevices": 3, "openConflicts": 1 }', codes: ['200', '401', '403'] },
   ];
   const idx = document.getElementById('index'), eps = document.getElementById('eps');

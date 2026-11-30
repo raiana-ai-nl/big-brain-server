@@ -11,9 +11,11 @@ import { installValidators } from './plugins/validation.js';
 import { brainRoutes } from './routes/brain.js';
 import { deviceRoutes } from './routes/devices.js';
 import { healthRoutes } from './routes/health.js';
+import { matchRoutes } from './routes/matches.js';
 import { syncRoutes } from './routes/sync.js';
 import { ErrorResponse } from './schemas/common.js';
 import { Device } from './schemas/devices.js';
+import { Match } from './schemas/matches.js';
 import { SyncResult } from './schemas/sync.js';
 import { AccessPolicy } from './services/access-policy.js';
 import { DatabaseService } from './services/database.js';
@@ -21,6 +23,7 @@ import { ExactDeduplicationService } from './services/deduplication.js';
 import { DeviceService } from './services/devices.js';
 import { EntityResolver } from './services/entity-resolution.js';
 import { initFirebase } from './services/firebase.js';
+import { MatchingService } from './services/matching.js';
 import { NotificationService, type PushTransport } from './services/notifications.js';
 import { SerialQueue } from './services/queue.js';
 import { AdditiveReconciliationService } from './services/reconciliation.js';
@@ -42,6 +45,7 @@ export interface AppServices {
   db: DatabaseService;
   devices: DeviceService;
   sync: SynchronisationService;
+  matching: MatchingService;
   notifications: NotificationService;
   access: AccessPolicy;
 }
@@ -80,6 +84,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   app.addSchema(ErrorResponse);
   app.addSchema(Device);
   app.addSchema(SyncResult);
+  app.addSchema(Match);
 
   app.addHook('onSend', async (request, reply) => {
     reply.header('x-request-id', request.id);
@@ -152,13 +157,14 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
 
   const devices = new DeviceService(db, config.brainId, log);
   await devices.ensureBrain();
-  const notifications = new NotificationService(db, push, access, log);
+  const notifications = new NotificationService(db, push, log);
+  const matching = new MatchingService(db, notifications, log);
   const sync = new SynchronisationService(
     db,
     new ExactDeduplicationService(),
     new EntityResolver(),
     new AdditiveReconciliationService(),
-    notifications,
+    matching,
     config,
     log,
   );
@@ -184,10 +190,11 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
       await api.register(deviceRoutes, { devices });
       await api.register(syncRoutes, { sync });
       await api.register(brainRoutes, { sync });
+      await api.register(matchRoutes, { matching });
     },
     { prefix: '/api/v1' },
   );
 
-  const services: AppServices = { config, queue, db, devices, sync, notifications, access };
+  const services: AppServices = { config, queue, db, devices, sync, matching, notifications, access };
   return Object.assign(app, { services });
 }

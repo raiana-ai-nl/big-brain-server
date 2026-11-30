@@ -67,9 +67,8 @@ if (!readOnly) {
   check('push batch', pushed.status === 200 && pushed.json.status === 'COMMITTED', `graphVersion ${pushed.json.graphVersion}`);
   const again = await call('POST', '/api/v1/sync/push', { body: payload });
   check('re-push changes nothing', again.status === 200 && again.json.changed === false && again.json.graphVersion === pushed.json.graphVersion);
-  const since = Math.max(0, pushed.json.graphVersion - 1);
-  const pulled = await call('GET', `/api/v1/sync/pull?deviceId=${deviceId}&since=${since}`);
-  check('pull since previous version', pulled.status === 200 && pulled.json.nodes.length >= 2, `${pulled.json.nodes?.length} nodes`);
+  const matches = await call('GET', '/api/v1/matches');
+  check('list matches', matches.status === 200 && Array.isArray(matches.json.matches), `${matches.json.matches?.length} matches`);
 
   if (token2) {
     const other = await call('GET', `/api/v1/devices/${deviceId}`, { auth: token2 });

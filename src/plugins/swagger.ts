@@ -26,6 +26,7 @@ export async function registerSwagger(app: FastifyInstance, uiEnabled: boolean):
         { name: 'devices', description: 'Device registration and push tokens' },
         { name: 'sync', description: 'Knowledge graph synchronisation' },
         { name: 'brain', description: 'Brain status' },
+        { name: 'matches', description: 'People who share a skill with you' },
       ],
     },
   });

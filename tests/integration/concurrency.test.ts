@@ -46,7 +46,7 @@ describe('serialised database access', () => {
         });
       }
       if (kind === 1) return ctx.app.inject({ method: 'GET', url: '/api/v1/brain/status', headers: auth(user) });
-      return ctx.app.inject({ method: 'GET', url: `/api/v1/sync/pull?deviceId=${device.deviceId}&since=0`, headers: auth(user) });
+      return ctx.app.inject({ method: 'GET', url: '/api/v1/matches', headers: auth(user) });
     });
     const responses = await Promise.all(requests);
     expect(responses.map((r) => r.statusCode)).toEqual(responses.map(() => 200));

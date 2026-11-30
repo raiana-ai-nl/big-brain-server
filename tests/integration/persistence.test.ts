@@ -17,8 +17,7 @@ describe('persistence and shutdown', () => {
     expect(read.status).toMatchObject({ graphVersion: 1, knowledge: { nodes: 2, relationships: 1 }, activeDevices: 1 });
     // The knowledge survived the restart: re-sending the batch finds everything already there.
     expect(read.again).toMatchObject({ changed: false, graphVersion: 1, stats: { nodesUnchanged: 2, relationshipsUnchanged: 1 } });
-    expect(read.pull.nodes).toHaveLength(2);
-    expect(read.pull.nodes.map((n: { id: string }) => n.id).sort()).toEqual(['Concept:analytical engine', 'ada-lovelace']);
+    expect(read.nodes.map((n: { id: string }) => n.id).sort()).toEqual(['Concept:analytical engine', 'ada-lovelace']);
   });
 
   it('shuts down gracefully: in-flight work completes, then new work is refused', async () => {

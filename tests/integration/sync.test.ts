@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { contentHash, ownerKey } from '../../src/services/reconciliation.js';
-import { auth, batch, createTestApp, registerDevice, USERS, type TestContext } from '../helpers/app.js';
+import { auth, batch, createTestApp, registerDevice, storedNodes, USERS, type TestContext } from '../helpers/app.js';
 
 describe('synchronisation', () => {
   let ctx: TestContext;
@@ -110,14 +110,12 @@ describe('synchronisation', () => {
     expect(r2.stats).toMatchObject({ nodesCreated: 1, nodesMerged: 1 });
     expect(r2.graphVersion).toBe(2);
 
-    const pulled = (
-      await ctx.app.inject({ method: 'GET', url: `/api/v1/sync/pull?deviceId=${b.deviceId}&since=0`, headers: auth('bob') })
-    ).json();
-    const ada = pulled.nodes.find((n: { id: string }) => n.id === 'ada-lovelace');
+    const nodes = await storedNodes(ctx.app);
+    const ada = nodes.find((n) => n.id === 'ada-lovelace')!;
     expect(ada.labels.sort()).toEqual(['Mathematician', 'Person']);
     expect(ada.properties).toMatchObject({ name: 'Ada Lovelace', born: 1815, died: 1852 });
-    const engines = pulled.nodes.filter((n: { properties: { name?: string } }) => n.properties.name === 'Analytical Engine');
-    expect(engines.map((n: { id: string }) => n.id).sort()).toEqual(['Concept:analytical engine', 'Concept:engine-2']);
+    const engines = nodes.filter((n) => n.properties.name === 'Analytical Engine');
+    expect(engines.map((n) => n.id).sort()).toEqual(['Concept:analytical engine', 'Concept:engine-2']);
   });
 
   it('accepts a relationship to a node another phone already sent', async () => {
@@ -147,10 +145,7 @@ describe('synchronisation', () => {
     expect(res.changed).toBe(false);
     expect(res.graphVersion).toBe(1);
 
-    const pulled = (
-      await ctx.app.inject({ method: 'GET', url: `/api/v1/sync/pull?deviceId=${deviceId}&since=0`, headers: auth('alice') })
-    ).json();
-    const ada = pulled.nodes.find((n: { id: string }) => n.id === 'ada-lovelace');
+    const ada = (await storedNodes(ctx.app)).find((n) => n.id === 'ada-lovelace')!;
     expect(ada.properties.born).toBe(1815);
     const status = (await ctx.app.inject({ method: 'GET', url: '/api/v1/brain/status', headers: auth('alice') })).json();
     expect(status.openConflicts).toBe(1);
@@ -169,52 +164,11 @@ describe('synchronisation', () => {
     expect(r2.changed).toBe(false);
   });
 
-  it('pulls changes since a version cursor, without internal metadata', async () => {
+  it('never sends the graph back: there is no pull endpoint', async () => {
     const { deviceId } = await registerDevice(ctx.app, 'alice');
-    const bob = await registerDevice(ctx.app, 'bob');
     await push('alice', batch(deviceId, 'b1'));
-    await push('alice', {
-      ...batch(deviceId, 'b2', { sequence: 2 }),
-      nodes: [{ id: 'Concept:difference engine', labels: ['Concept'], properties: { name: 'Difference Engine' } }],
-      relationships: [{ type: 'RELATED_TO', from: 'Concept:analytical engine', to: 'Concept:difference engine' }],
-    });
-
-    const all = (
-      await ctx.app.inject({ method: 'GET', url: `/api/v1/sync/pull?deviceId=${bob.deviceId}&since=0`, headers: auth('bob') })
-    ).json();
-    expect(all).toMatchObject({ since: 0, toVersion: 2, currentVersion: 2, hasMore: false });
-    // Pulled ids are the ids the phones sent.
-    expect(all.nodes.map((n: { id: string }) => n.id).sort()).toEqual([
-      'Concept:analytical engine',
-      'Concept:difference engine',
-      'ada-lovelace',
-    ]);
-    expect(all.relationships).toHaveLength(2);
-    expect(all.relationships.find((r: { type: string }) => r.type === 'RELATED_TO')).toMatchObject({
-      startId: 'Concept:analytical engine',
-      endId: 'Concept:difference engine',
-    });
-    for (const n of all.nodes) {
-      expect(Object.keys(n.properties).some((k) => k.startsWith('bb_'))).toBe(false);
-      expect(n.labels).not.toContain('Knowledge');
-    }
-
-    const since1 = (
-      await ctx.app.inject({ method: 'GET', url: `/api/v1/sync/pull?deviceId=${bob.deviceId}&since=1`, headers: auth('bob') })
-    ).json();
-    expect(since1.nodes.map((n: { properties: { name: string } }) => n.properties.name)).toEqual(['Difference Engine']);
-    expect(since1.relationships).toHaveLength(1);
-
-    const paged = (
-      await ctx.app.inject({ method: 'GET', url: `/api/v1/sync/pull?deviceId=${bob.deviceId}&since=0&limit=1`, headers: auth('bob') })
-    ).json();
-    expect(paged).toMatchObject({ toVersion: 1, hasMore: true });
-
-    const ahead = await ctx.app.inject({ method: 'GET', url: `/api/v1/sync/pull?deviceId=${bob.deviceId}&since=99`, headers: auth('bob') });
-    expect(ahead.statusCode).toBe(409);
-
-    const device = (await ctx.app.inject({ method: 'GET', url: `/api/v1/devices/${bob.deviceId}`, headers: auth('bob') })).json();
-    expect(device.lastPulledVersion).toBe(1);
+    const res = await ctx.app.inject({ method: 'GET', url: `/api/v1/sync/pull?deviceId=${deviceId}&since=0`, headers: auth('alice') });
+    expect(res.statusCode).toBe(404);
   });
 
   describe('payload validation', () => {

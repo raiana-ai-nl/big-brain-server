@@ -19,7 +19,6 @@ interface DeviceRow {
   pushTokenUpdatedAt: string | null;
   lastSequence: number | null;
   lastPushedVersion: number | null;
-  lastPulledVersion: number | null;
 }
 
 const DEVICE_RETURN = 'properties(d) AS d';
@@ -38,7 +37,6 @@ function toDevice(row: DeviceRow): Device {
     pushTokenUpdatedAt: row.pushTokenUpdatedAt ?? null,
     lastSequence: row.lastSequence ?? null,
     lastPushedVersion: row.lastPushedVersion ?? null,
-    lastPulledVersion: row.lastPulledVersion ?? null,
   };
 }
 
