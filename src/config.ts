@@ -42,6 +42,8 @@ export interface AppConfig {
     /** Fewest people who must share a skill before a group is formed. */
     minSize: number;
   };
+  /** JSON file with the events and which one is on now (EVENTS_PATH). No file: matches carry no event. */
+  eventsPath: string;
   /** Identifier of the central brain served by this instance. */
   brainId: string;
   access: {
@@ -206,6 +208,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
       slotsPath: path.resolve(str(env, 'MEETUP_SLOTS_PATH', './config/meetup-slots.json')),
       minSize: int(env, 'MEETUP_MIN_SIZE', 3, 2, 1000),
     },
+    eventsPath: path.resolve(str(env, 'EVENTS_PATH', './config/events.json')),
     brainId,
     access: {
       allowedUids: list(env, 'ALLOWED_UIDS'),

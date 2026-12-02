@@ -5,6 +5,7 @@ import type { Match, MatchDecision, MatchGraph, MatchMessage, MatchReceived } fr
 import type { SyncNode } from '../schemas/sync.js';
 import type { DatabaseService, Tx } from './database.js';
 import { loadOwnedDevice } from './devices.js';
+import type { EventStore } from './event-store.js';
 import type { MatchMessageRow, MatchRecord, MatchStore, NewMatchEvent, SharedThings } from './match-store.js';
 import type { MeetupStore } from './meetup-store.js';
 import type { NotificationService, PushPayload } from './notifications.js';
@@ -48,6 +49,7 @@ export class MatchingService {
     private readonly db: DatabaseService,
     private readonly store: MatchStore,
     private readonly meetups: MeetupStore,
+    private readonly events: EventStore,
     private readonly notifications: NotificationService,
     private readonly log: FastifyBaseLogger,
   ) {}
@@ -77,8 +79,10 @@ export class MatchingService {
   /** After the push committed: one match per pair. Returns the ids of the new ones. */
   record(uid: string, candidates: MatchCandidate[], now: string): string[] {
     const created: string[] = [];
+    // A new match belongs to the event that is on now, and keeps it afterwards.
+    const eventId = this.events.current()?.id ?? null;
     for (const { uid: otherUid, ...shared } of candidates) {
-      const match = this.store.upsert(uid, otherUid, shared, randomUUID(), now);
+      const match = this.store.upsert(uid, otherUid, shared, randomUUID(), now, eventId);
       if (match.created) created.push(match.id);
     }
     return created;
@@ -87,7 +91,8 @@ export class MatchingService {
   /** In the background: push the event to both people's devices and log what was sent. */
   dispatch(matchId: string, event: MatchNotification): void {
     this.notifications.dispatch(event, async () => {
-      const { uids, score } = this.store.pairOf(matchId) ?? { uids: [], score: 0 };
+      const { uids, score, eventId } = this.store.pairOf(matchId) ?? { uids: [], score: 0, eventId: null };
+      const atEvent = this.eventOf(eventId);
       const already = new Set(this.store.sentDeviceIds(matchId, event));
       const devices = await this.db.read('matches.targets', (tx) =>
         tx.query<{ deviceId: string; uid: string; active: boolean; hasToken: boolean }>(
@@ -120,7 +125,9 @@ export class MatchingService {
         notification: event,
         ...(detail ? { detail } : {}),
       });
-      const payload: PushPayload = { event, data: { matchId, score: String(score) }, alert: ALERTS[event](score) };
+      // The push says which event the match is at, so the phone can show it before it loads the match.
+      const data = { matchId, score: String(score), ...(atEvent ? { eventId: atEvent.id, eventName: atEvent.name } : {}) };
+      const payload: PushPayload = { event, data, alert: ALERTS[event](score) };
       try {
         const summary = await this.notifications.sendToDevices([...uidOf.keys()], payload);
         this.store.log(
@@ -303,6 +310,12 @@ export class MatchingService {
     );
   }
 
+  /** The event a match was made at. Null without one, or when that event left the organisers' file. */
+  private eventOf(eventId: string | null): { id: string; name: string } | null {
+    const event = eventId ? this.events.get(eventId) : undefined;
+    return event ? { id: event.id, name: event.name } : null;
+  }
+
   /** 404 for a match the caller is not part of, so its existence is not revealed. */
   private find(uid: string, matchId: string): MatchRecord {
     const [record] = this.store.forUser(uid, matchId);
@@ -347,6 +360,7 @@ export class MatchingService {
         ? { name: person.name ?? null, headline: person.headline ?? null, skills: strings(person.skills), interests: strings(person.interests) }
         : null,
       met: record.met,
+      event: this.eventOf(record.eventId),
     };
   }
 }

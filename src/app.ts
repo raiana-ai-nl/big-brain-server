@@ -12,6 +12,7 @@ import { brainRoutes } from './routes/brain.js';
 import { debugKgRoutes } from './routes/debug-kg.js';
 import { deviceRoutes } from './routes/devices.js';
 import { healthRoutes } from './routes/health.js';
+import { eventRoutes } from './routes/events.js';
 import { matchRoutes } from './routes/matches.js';
 import { meetupRoutes } from './routes/meetups.js';
 import { joinLinkRoutes, meetingRoutes } from './routes/meetings.js';
@@ -21,6 +22,7 @@ import { transcriptionRoutes } from './routes/transcriptions.js';
 import { ErrorResponse } from './schemas/common.js';
 import { Device } from './schemas/devices.js';
 import { Match } from './schemas/matches.js';
+import { Event } from './schemas/events.js';
 import { Meetup } from './schemas/meetups.js';
 import { SyncResult } from './schemas/sync.js';
 import { AccessPolicy } from './services/access-policy.js';
@@ -32,6 +34,7 @@ import { initFirebase } from './services/firebase.js';
 import { MatchStore } from './services/match-store.js';
 import { MatchingService } from './services/matching.js';
 import { MeetupStore } from './services/meetup-store.js';
+import { EventStore, loadEventsFile } from './services/event-store.js';
 import { loadMeetupSchedule, MeetupService, resourceSeeds } from './services/meetups.js';
 import { ResourceStore } from './services/resource-store.js';
 import { MeetingService } from './services/meetings.js';
@@ -67,6 +70,7 @@ export interface AppServices {
   matchStore: MatchStore;
   meetups: MeetupService;
   meetupStore: MeetupStore;
+  events: EventStore;
   resources: ResourceStore;
   notifications: NotificationService;
   meetings: MeetingService;
@@ -111,6 +115,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   app.addSchema(SyncResult);
   app.addSchema(Match);
   app.addSchema(Meetup);
+  app.addSchema(Event);
 
   app.addHook('onSend', async (request, reply) => {
     reply.header('x-request-id', request.id);
@@ -193,7 +198,11 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   const notifications = new NotificationService(db, push, log);
   const matchStore = new MatchStore(config.matchDbPath);
   const meetupStore = new MeetupStore(matchStore.db);
-  const matching = new MatchingService(db, matchStore, meetupStore, notifications, log);
+  // The events live in SQLite too, kept in line with the organisers' file on every start.
+  const events = new EventStore(matchStore.db);
+  const eventsFile = loadEventsFile(config.eventsPath);
+  if (eventsFile) events.sync(eventsFile, new Date().toISOString());
+  const matching = new MatchingService(db, matchStore, meetupStore, events, notifications, log);
   const schedule = loadMeetupSchedule(config.meetup.slotsPath);
   // The venue's meeting rooms live in SQLite, with a status per room and time.
   const resources = new ResourceStore(matchStore.db);
@@ -248,6 +257,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
       await api.register(syncRoutes, { sync });
       await api.register(brainRoutes, { sync });
       await api.register(matchRoutes, { matching });
+      await api.register(eventRoutes, { events });
       await api.register(meetupRoutes, { meetups });
       await api.register(meetingRoutes, { meetings });
       await api.register(transcriptionRoutes, { transcriber, maxAudioBytes: config.transcription.maxAudioBytes });
@@ -256,6 +266,6 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     { prefix: '/api/v1' },
   );
 
-  const services: AppServices = { config, queue, db, devices, sync, matching, matchStore, meetups, meetupStore, resources, notifications, meetings, access, transcriber, topics };
+  const services: AppServices = { config, queue, db, devices, sync, matching, matchStore, meetups, meetupStore, resources, events, notifications, meetings, access, transcriber, topics };
   return Object.assign(app, { services });
 }

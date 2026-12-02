@@ -1,0 +1,23 @@
+{
+  "current": "raiana-summit",
+  "events": [
+    {
+      "id": "raiana-summit",
+      "name": "Raiana Summit",
+      "city": "Amsterdam",
+      "venue": "Kromhouthal",
+      "startsAt": "2026-12-04T09:00:00+01:00",
+      "cover": "stage",
+      "people": 128
+    },
+    {
+      "id": "neo4j-connect",
+      "name": "Neo4j Connect",
+      "city": "Utrecht",
+      "venue": "Jaarbeurs",
+      "startsAt": "2026-12-16T10:00:00+01:00",
+      "cover": "hall",
+      "people": 64
+    }
+  ]
+}

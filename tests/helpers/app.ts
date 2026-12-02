@@ -87,7 +87,7 @@ export function tempDir(prefix = 'bigbrain-test-'): string {
 export function testConfig(dbPath: string, env: Record<string, string> = {}): AppConfig {
   // Meetups stay off unless a test points at its own slots file.
   const noSlots = path.join(path.dirname(dbPath), 'no-slots.json');
-  return loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'silent', RELATE_DB_PATH: dbPath, API_DOCS_ENABLED: 'false', MEETUP_SLOTS_PATH: noSlots, ...env });
+  return loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'silent', RELATE_DB_PATH: dbPath, API_DOCS_ENABLED: 'false', MEETUP_SLOTS_PATH: noSlots, EVENTS_PATH: `${noSlots}.no-events`, ...env });
 }
 
 export interface TestContext {

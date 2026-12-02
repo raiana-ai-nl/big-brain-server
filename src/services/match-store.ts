@@ -33,6 +33,8 @@ export interface MatchRecord {
   uids: [string, string];
   /** The two confirmed that they met in person. Only possible once both accepted. */
   met: boolean;
+  /** The event that was on when the match was made, if any. */
+  eventId: string | null;
 }
 
 /** One line of the log. `notification` is set for the NOTIFICATION_* events. */
@@ -106,6 +108,7 @@ const ADDED_COLUMNS: Record<string, string> = {
   shared_language_ids: "TEXT NOT NULL DEFAULT '[]'",
   score: 'INTEGER NOT NULL DEFAULT 0',
   met_at: 'TEXT',
+  event_id: 'TEXT',
   met_reported_a: 'TEXT',
   met_reported_b: 'TEXT',
   shared_interest_ids: "TEXT NOT NULL DEFAULT '[]'",
@@ -146,7 +149,7 @@ export class MatchStore {
   }
 
   /** One match per pair: creates it, or refreshes what the two share. */
-  upsert(uid: string, otherUid: string, shared: SharedThings, matchId: string, now: string): { id: string; created: boolean } {
+  upsert(uid: string, otherUid: string, shared: SharedThings, matchId: string, now: string, eventId: string | null = null): { id: string; created: boolean } {
     const [a, b] = [uid, otherUid].sort() as [string, string];
     const pairKey = `${a}|${b}`;
     const values = [JSON.stringify(shared.skillIds), JSON.stringify(shared.interestIds), JSON.stringify(shared.languageIds), shared.score];
@@ -158,10 +161,10 @@ export class MatchStore {
       }
       this.db
         .prepare(
-          `INSERT INTO matches (id, uid_a, uid_b, pair_key, shared_skill_ids, shared_interest_ids, shared_language_ids, score, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO matches (id, uid_a, uid_b, pair_key, shared_skill_ids, shared_interest_ids, shared_language_ids, score, created_at, event_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(matchId, a, b, pairKey, ...values, now);
+        .run(matchId, a, b, pairKey, ...values, now, eventId);
       this.insertEvent({ matchId, event: 'MATCH_CREATED' }, now);
       return { id: matchId, created: true };
     });
@@ -189,14 +192,15 @@ export class MatchStore {
         otherUid: (isA ? row.uid_b : row.uid_a) as string,
         uids: [row.uid_a as string, row.uid_b as string],
         met: row.met_at !== null,
+        eventId: (row.event_id as string | null) ?? null,
       };
     });
   }
 
   /** The two accounts of a match and its score, or undefined when it does not exist (any more). */
-  pairOf(matchId: string): { uids: [string, string]; score: number } | undefined {
-    const row = this.db.prepare('SELECT uid_a, uid_b, score FROM matches WHERE id = ?').get(matchId) as Raw | undefined;
-    return row ? { uids: [row.uid_a as string, row.uid_b as string], score: row.score as number } : undefined;
+  pairOf(matchId: string): { uids: [string, string]; score: number; eventId: string | null } | undefined {
+    const row = this.db.prepare('SELECT uid_a, uid_b, score, event_id FROM matches WHERE id = ?').get(matchId) as Raw | undefined;
+    return row ? { uids: [row.uid_a as string, row.uid_b as string], score: row.score as number, eventId: (row.event_id as string | null) ?? null } : undefined;
   }
 
   /** Records that the two met in person, once. False when they have not both accepted (or the match is gone). */

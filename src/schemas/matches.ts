@@ -34,6 +34,8 @@ export const Match = Type.Object(
     person: Type.Union([MatchedPerson, Type.Null()]),
     /** True once the two confirmed that they met in person; it unlocks GET /matches/:id/graph. */
     met: Type.Boolean(),
+    /** The event that was on when the match was made; null when the server has no events. */
+    event: Type.Union([Type.Object({ id: Type.String(), name: Type.String() }), Type.Null()]),
   },
   { $id: 'Match' },
 );
