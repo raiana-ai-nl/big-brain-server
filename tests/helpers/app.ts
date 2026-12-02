@@ -5,6 +5,8 @@ import { buildApp, type App } from '../../src/app.js';
 import { loadConfig, type AppConfig } from '../../src/config.js';
 import type { PushDeliveryResult, PushPayload, PushTransport } from '../../src/services/notifications.js';
 import { publicProperties } from '../../src/services/reconciliation.js';
+import type { TopicExtraction, TopicExtractor } from '../../src/services/topics.js';
+import type { Transcriber, Transcription, TranscriptionInput } from '../../src/services/transcription.js';
 import { InvalidTokenError, type IdentityVerifier, type VerifiedIdentity } from '../../src/types/identity.js';
 
 export const USERS = {
@@ -48,6 +50,36 @@ export class FakePush implements PushTransport {
   }
 }
 
+/** Fake OpenAI transcription: records each call and answers with fixed text (or throws failWith). */
+export class FakeTranscriber implements Transcriber {
+  readonly enabled = true;
+  calls: TranscriptionInput[] = [];
+  failWith: Error | null = null;
+  async transcribe(input: TranscriptionInput): Promise<Transcription> {
+    this.calls.push(input);
+    if (this.failWith) throw this.failWith;
+    return { text: `heard ${input.audio.length} bytes`, languages: ['en'], model: 'fake-transcribe' };
+  }
+}
+
+/** Fake topic extraction: records each transcript and answers with fixed topics (or throws failWith). */
+export class FakeTopicExtractor implements TopicExtractor {
+  readonly enabled = true;
+  calls: string[] = [];
+  failWith: Error | null = null;
+  async extract(transcript: string): Promise<TopicExtraction> {
+    this.calls.push(transcript);
+    if (this.failWith) throw this.failWith;
+    return {
+      model: 'fake-topics',
+      topics: [
+        { name: 'paper recycling', rank: 1, frequency: 4, depth: 5 },
+        { name: 'weather', rank: 2, frequency: 5, depth: 1 },
+      ],
+    };
+  }
+}
+
 export function tempDir(prefix = 'bigbrain-test-'): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
@@ -65,11 +97,19 @@ export interface TestContext {
   dbPath: string;
 }
 
-export async function createTestApp(options: { dbPath?: string; env?: Record<string, string> } = {}): Promise<TestContext> {
+export async function createTestApp(
+  options: { dbPath?: string; env?: Record<string, string>; transcriber?: Transcriber; topics?: TopicExtractor } = {},
+): Promise<TestContext> {
   const dbPath = options.dbPath ?? path.join(tempDir(), 'relate');
   const verifier = new FakeVerifier();
   const push = new FakePush();
-  const app = await buildApp(testConfig(dbPath, options.env), { verifier, push, logger: false });
+  const app = await buildApp(testConfig(dbPath, options.env), {
+    verifier,
+    push,
+    logger: false,
+    ...(options.transcriber ? { transcriber: options.transcriber } : {}),
+    ...(options.topics ? { topics: options.topics } : {}),
+  });
   await app.ready();
   return { app, verifier, push, dbPath };
 }

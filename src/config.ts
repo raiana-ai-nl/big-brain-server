@@ -50,6 +50,35 @@ export interface AppConfig {
     allowedEmailDomains: string[];
     requireEmailVerified: boolean;
   };
+  openai: {
+    /** OPENAI_API_KEY. Optional: without it, the AI endpoints (transcriptions, topics) answer 503. Never sent to phones. */
+    apiKey: string | undefined;
+    /** OpenAI API base URL (OPENAI_BASE_URL); tests point it at a local fake. */
+    baseUrl: string;
+    /** Upper bound for one OpenAI request, in ms. */
+    timeoutMs: number;
+  };
+  transcription: {
+    /** OpenAI transcription model (OPENAI_TRANSCRIPTION_MODEL). */
+    model: string;
+    /** Largest accepted audio upload in bytes (TRANSCRIPTION_MAX_BYTES); OpenAI's own limit is 25 MB. */
+    maxAudioBytes: number;
+  };
+  topics: {
+    /** OpenAI model that extracts a meeting's topics (OPENAI_TOPICS_MODEL). */
+    model: string;
+    /** Longest accepted transcript in characters (TOPICS_MAX_TRANSCRIPT_CHARS). */
+    maxTranscriptChars: number;
+  };
+  meetings: {
+    /**
+     * Base URL phones on the LAN reach this server at, e.g. https://192.168.1.100:8443 (PUBLIC_BASE_URL).
+     * Used in the QR code's join link. Unset: the base URL of the organiser's own request.
+     */
+    publicBaseUrl: string | undefined;
+    /** URL scheme of the app the join link redirects to (APP_SCHEME). */
+    appScheme: string;
+  };
   /** Expose Swagger UI at /docs. Defaults to true only in development. */
   apiDocsEnabled: boolean;
   /**
@@ -105,6 +134,24 @@ function list(env: Env, key: string): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
+}
+
+/** OpenAI's per-request limit for audio files. */
+const OPENAI_MAX_AUDIO_BYTES = 25 * 1024 * 1024;
+
+function publicBaseUrl(env: Env): string | undefined {
+  const v = optStr(env, 'PUBLIC_BASE_URL');
+  if (v === undefined) return undefined;
+  if (!/^https?:\/\/[^\s/]+$/.test(v.replace(/\/+$/, ''))) {
+    throw new ConfigError(`PUBLIC_BASE_URL must look like https://192.168.1.100:8443 (no path), got "${v}"`);
+  }
+  return v.replace(/\/+$/, '');
+}
+
+function appScheme(env: Env): string {
+  const v = str(env, 'APP_SCHEME', 'bigbrain');
+  if (!/^[a-z][a-z0-9+.-]*$/.test(v)) throw new ConfigError(`APP_SCHEME must be a URL scheme like "bigbrain", got "${v}"`);
+  return v;
 }
 
 const LOG_LEVELS: readonly LogLevel[] = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'];
@@ -165,6 +212,23 @@ export function loadConfig(env: Env = process.env): AppConfig {
       allowedEmails: list(env, 'ALLOWED_EMAILS').map((e) => e.toLowerCase()),
       allowedEmailDomains: list(env, 'ALLOWED_EMAIL_DOMAINS').map((d) => d.toLowerCase().replace(/^@/, '')),
       requireEmailVerified: bool(env, 'REQUIRE_EMAIL_VERIFIED', false),
+    },
+    openai: {
+      apiKey: optStr(env, 'OPENAI_API_KEY'),
+      baseUrl: str(env, 'OPENAI_BASE_URL', 'https://api.openai.com/v1').replace(/\/+$/, ''),
+      timeoutMs: int(env, 'OPENAI_TIMEOUT_MS', 120_000, 1000, 600_000),
+    },
+    transcription: {
+      model: str(env, 'OPENAI_TRANSCRIPTION_MODEL', 'gpt-transcribe'),
+      maxAudioBytes: int(env, 'TRANSCRIPTION_MAX_BYTES', OPENAI_MAX_AUDIO_BYTES, 1024, OPENAI_MAX_AUDIO_BYTES),
+    },
+    topics: {
+      model: str(env, 'OPENAI_TOPICS_MODEL', 'gpt-6-luna'),
+      maxTranscriptChars: int(env, 'TOPICS_MAX_TRANSCRIPT_CHARS', 400_000, 1000, 2_000_000),
+    },
+    meetings: {
+      publicBaseUrl: publicBaseUrl(env),
+      appScheme: appScheme(env),
     },
     apiDocsEnabled: bool(env, 'API_DOCS_ENABLED', nodeEnv === 'development'),
     debugKgViewEnabled: bool(env, 'ENABLE_DEBUG_KG_VIEW', false),

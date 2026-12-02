@@ -68,7 +68,7 @@ describe('matches', () => {
 
     await join('bob', BOB, { pushToken: token('bob') });
     const [mine] = await matchesOf('alice');
-    expect(mine).toMatchObject({ status: 'PENDING', myDecision: 'PENDING', personName: 'Bob', score: 1, sharedSkills: ['Neo4j'], sharedLanguages: [], person: null });
+    expect(mine).toMatchObject({ status: 'PENDING', myDecision: 'PENDING', personName: 'Bob', score: 1, sharedSkills: ['Neo4j'], sharedInterests: [], sharedLanguages: [], person: null });
     expect((await matchesOf('bob'))[0]).toMatchObject({ personName: 'Alice', person: null });
     expect((await matchesOf('bob'))[0].id).toBe(mine.id);
 
@@ -148,6 +148,7 @@ describe('matches', () => {
       name: 'Bob',
       headline: "Bob's headline",
       skills: ['Figma', 'Neo4j'],
+      interests: [],
     });
 
     // Accepting again is harmless and sends nothing more.

@@ -166,7 +166,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <header class="hero">
     <span class="eyebrow">BigBrainServer · client API v1</span>
     <h1>Talking to the Big Brain</h1>
-    <p>How the iOS and Android apps sign in, register themselves, push the graph they built, and learn about people who share a skill. Data only flows from the phone to the Big Brain; another person is revealed only when both accept a match. Everything below matches the server's route schemas; the full OpenAPI document is served at <code>/docs</code> when API docs are on.</p>
+    <p>How the iOS and Android apps sign in, register themselves, push the graph they built, and learn about people who share a skill or an interest. Data only flows from the phone to the Big Brain; another person is revealed only when both accept a match. Everything below matches the server's route schemas; the full OpenAPI document is served at <code>/docs</code> when API docs are on.</p>
     <div class="basics">
       <div class="basic"><span class="k">Base URL</span><code>https://&lt;LAN-IP&gt;:8443/api/v1</code></div>
       <div class="basic"><span class="k">Auth</span><code>Authorization: Bearer &lt;Firebase ID token&gt;</code></div>
@@ -237,14 +237,14 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <!-- Matches -->
   <section id="matches">
     <span class="eyebrow">Finding people</span>
-    <h2>Matches: shared skills, mutual accept</h2>
-    <p class="lead">Right after every push, the server looks for other people whose <code>Person</code> shares at least one <code>Skill</code> with yours. Each pair gets one match, with a <code>score</code>: one point per shared skill and per shared language. Languages raise the score but never make a match on their own. Nothing about the other person is shown until both of you accept.</p>
+    <h2>Matches: shared skills and interests, mutual accept</h2>
+    <p class="lead">Right after every push, the server looks for other people whose <code>Person</code> shares at least one <code>Skill</code> or <code>Interest</code> with yours (<code>HAS_SKILL</code> / <code>INTERESTED_IN</code>; meeting topics are interests too). Each pair gets one match, with a <code>score</code>: one point per shared skill, interest and language. A newly shared interest updates the match rather than starting a second one. Languages raise the score but never make a match on their own. Nothing about the other person but their name is shown until both of you accept.</p>
     <div class="two">
       <ul class="rules">
         <li><span><b>1. Found.</b> Both people's devices get a <code>MATCH_FOUND</code> push with only a <code>matchId</code>. The server records that it was sent to each device.</span></li>
         <li><span><b>2. Received.</b> The app confirms with <code>POST /matches/{id}/received</code> and its <code>deviceId</code>. The server records when.</span></li>
         <li><span><b>3. Decide.</b> Each person calls <code>POST /matches/{id}/decision</code> with <code>{"accept": true}</code> or <code>false</code>. A decision is final.</span></li>
-        <li><span><b>4. Revealed.</b> When both accepted, both get <code>MATCH_ACCEPTED</code>, and <code>GET /matches/{id}</code> adds the other person's headline and skills to the name you already saw.</span></li>
+        <li><span><b>4. Revealed.</b> When both accepted, both get <code>MATCH_ACCEPTED</code>, and <code>GET /matches/{id}</code> adds the other person's headline, skills and interests to the name you already saw.</span></li>
         <li class="no"><span><b>A decline is never shown</b> to the other person. For them the match just stays pending.</span></li>
         <li><span><b>No timer.</b> Matching runs after a push and a lost notification is not re-sent, so call <code>GET /matches</code> whenever the app opens.</span></li>
       </ul>
@@ -254,8 +254,9 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <span class="k">"status"</span>: <span class="s">"PENDING"</span>,
   <span class="k">"myDecision"</span>: <span class="s">"ACCEPTED"</span>,
   <span class="k">"personName"</span>: <span class="s">"Igor"</span>,
-  <span class="k">"score"</span>: 3,
+  <span class="k">"score"</span>: 4,
   <span class="k">"sharedSkills"</span>: [<span class="s">"Neo4j"</span>],
+  <span class="k">"sharedInterests"</span>: [<span class="s">"ontology"</span>],
   <span class="k">"sharedLanguages"</span>: [<span class="s">"Dutch"</span>, <span class="s">"English"</span>],
   <span class="k">"createdAt"</span>: <span class="s">"2026-11-30T15:40:00.000Z"</span>,
   <span class="k">"person"</span>: <span class="n">null</span>
@@ -267,7 +268,8 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <span class="k">"person"</span>: {
     <span class="k">"name"</span>: <span class="s">"Ada Lovelace"</span>,
     <span class="k">"headline"</span>: <span class="s">"Mathematician"</span>,
-    <span class="k">"skills"</span>: [<span class="s">"Mathematics"</span>, <span class="s">"Neo4j"</span>]
+    <span class="k">"skills"</span>: [<span class="s">"Mathematics"</span>, <span class="s">"Neo4j"</span>],
+    <span class="k">"interests"</span>: [<span class="s">"ontology"</span>, <span class="s">"paper recycling"</span>]
   }, …
 }</pre>
     </div>
@@ -326,13 +328,15 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     <h2>Signals, never data</h2>
     <div class="two">
       <div style="display:grid; gap:10px">
-        <p class="lead">FCM messages carry an event name, a match id and a fixed, impersonal line of text. They tell the app that something happened; the app then calls the API to fetch the details over TLS with its own token. No names and no knowledge ever travel through Google or Apple.</p>
+        <p class="lead">FCM messages carry an event name, a match or meeting id and a fixed, impersonal line of text. They tell the app that something happened; the app then calls the API to fetch the details over TLS with its own token. No names and no knowledge ever travel through Google or Apple.</p>
         <div class="table-wrap"><table style="min-width:0">
           <thead><tr><th>event</th><th>data</th></tr></thead>
           <tbody>
             <tr><td>MATCH_FOUND</td><td><code>matchId</code>, <code>score</code>. Sent to both people when a new match is found. Shown as "You have a new match (score 3)". Never a name.</td></tr>
             <tr><td>MEETUP_INVITE</td><td><code>meetupId</code>. Sent when you are placed in a meetup group. Shown as "You are invited to a meetup". Read the room and time from <code>GET /meetups</code>.</td></tr>
             <tr><td>MATCH_ACCEPTED</td><td><code>matchId</code>. Sent to both people when the second one accepts. Shown as "Your match accepted".</td></tr>
+            <tr><td>MEETING_PARTICIPANT_JOINED</td><td><code>meetingId</code>. Sent to the organiser when someone joins by QR code; fetch <code>GET /meetings/{id}/participants</code>. Shown as "Someone joined your meeting".</td></tr>
+            <tr><td>MEETING_SHARED</td><td><code>meetingId</code>. Sent once to each participant after the organiser synced the meeting. Shown as "A meeting you joined is ready".</td></tr>
           </tbody>
         </table></div>
       </div>
@@ -375,8 +379,11 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
           <tr><td>404</td><td>NOT_FOUND</td><td>Unknown device.</td></tr>
           <tr><td>409</td><td>CONFLICT</td><td>Device id registered to another user, Person id claimed by another account, or changing a match decision you already made.</td></tr>
           <tr><td>413</td><td>PAYLOAD_TOO_LARGE</td><td>Body or batch over the limits. Split it into smaller batches.</td></tr>
+          <tr><td>415</td><td>UNSUPPORTED_MEDIA_TYPE</td><td>Transcription only: the body is not audio. Send the file as the raw body with an audio Content-Type.</td></tr>
           <tr><td>503</td><td>QUEUE_FULL</td><td>The server is busy. Wait for <code>Retry-After</code> and send the same push again.</td></tr>
           <tr><td>503</td><td>SHUTTING_DOWN / NOT_READY</td><td>Restarting or starting up. Retry after the delay.</td></tr>
+          <tr><td>503</td><td>AI_UNAVAILABLE</td><td>Transcription and topics: the server has no working OpenAI key. Retrying soon will not help; keep the audio or transcript and try again later.</td></tr>
+          <tr><td>502 / 503</td><td>UPSTREAM_ERROR</td><td>OpenAI failed, timed out or is rate limiting. Wait for <code>Retry-After</code> and send the same audio again.</td></tr>
           <tr><td>500</td><td>DATABASE_ERROR / INTERNAL</td><td>Server-side failure; nothing was applied. Send the same push again later.</td></tr>
         </tbody>
       </table>
@@ -394,6 +401,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
       <li><span>Get a fresh ID token from the Firebase SDK before each call (it caches and refreshes automatically). On 401, force a refresh once.</span></li>
       <li><span>Pick a stable <code>deviceId</code> per installation and register on every app start; registering is idempotent and reactivates a deactivated device.</span></li>
       <li><span>Send the FCM token after registering and whenever the SDK reports a new one.</span></li>
+      <li><span>Keep meeting audio on the phone until <code>POST /transcriptions</code> returned its text, and the transcript until <code>POST /topics/extract</code> returned its topics; the server keeps no copy. Never put an OpenAI key in the app.</span></li>
       <li><span>Call <code>GET /matches</code> on app start and on <code>MATCH_FOUND</code> / <code>MATCH_ACCEPTED</code>, and confirm each push with <code>/received</code>. Pushes can be delayed or dropped, and the server does not re-send them.</span></li>
     </ul>
   </section>
@@ -419,7 +427,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     'The batch is committed in one transaction. The response holds the new graph version and how many nodes were created, merged or unchanged.',
     'The push made a new match: Big Brain tells both people\u2019s devices. The message holds only a match id.',
     'Phone B asks for its matches.',
-    'Phone B sees the other person\u2019s name, the score and the shared skills. Headline and skills stay hidden until both accept.',
+    'Phone B sees the other person\u2019s name, the score and the shared skills and interests. Headline, skills and interests stay hidden until both accept.',
   ];
   const groups = [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9], [10]];
   let si = msgs.length - 1, st = null, sPlaying = !reduce;
@@ -498,10 +506,16 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   "committedAt": "2026-11-29T09:12:00.412Z" }`, codes: ['200', '400', '401', '403', '413', '503'] },
     { g: 'Meetups', m: 'GET', p: '/api/v1/meetups', d: 'Your meetup invite, once you are placed in a group: the shared skill, room, venue, start and end (UTC) with the venue timezone, and how many people are in it. Empty until then. Call it when the app opens and on MEETUP_INVITE.', res: '{ "meetups": [ { "id": "9c1e…", "skill": "Neo4j", "room": "Room A",\n  "venue": "Conference Centre", "startsAt": "2026-12-05T09:00:00.000Z",\n  "endsAt": "2026-12-05T09:30:00.000Z", "timezone": "Europe/Amsterdam", "people": 5 } ] }', codes: ['200', '401', '403'] },
     { g: 'Meetups', m: 'POST', p: '/api/v1/meetups/{id}/received', d: 'Confirm that this device received the invite push. Safe to repeat; the first time is kept. 404 if you are not in that meetup or no invite was sent to this device.', req: '{ "deviceId": "iphone-1" }', res: '{ "deviceId": "iphone-1", "sentAt": "…", "receivedAt": "…" }', codes: ['200', '401', '403', '404'] },
-    { g: 'Matches', m: 'GET', p: '/api/v1/matches', d: 'Your matches: people whose Person shares a Skill with yours. Each has personName and score; person (headline, skills) stays null until both accepted.', res: '{ "matches": [ Match, … ] }', codes: ['200', '401', '403'] },
-    { g: 'Matches', m: 'GET', p: '/api/v1/matches/{id}', d: 'One match. Includes the other person (name, headline, skills) only when both accepted. 404 if you are not in it.', res: '{ "id": "6f0c…", "status": "PENDING", "myDecision": "PENDING",\n  "personName": "Igor", "score": 3, "sharedSkills": ["Neo4j"],\n  "sharedLanguages": ["Dutch", "English"], "createdAt": "…", "person": null }', codes: ['200', '401', '403', '404'] },
+    { g: 'Matches', m: 'GET', p: '/api/v1/matches', d: 'Your matches: people whose Person shares a Skill or an Interest with yours. Each has personName and score; person (headline, skills, interests) stays null until both accepted.', res: '{ "matches": [ Match, … ] }', codes: ['200', '401', '403'] },
+    { g: 'Matches', m: 'GET', p: '/api/v1/matches/{id}', d: 'One match. Includes the other person (name, headline, skills, interests) only when both accepted. 404 if you are not in it.', res: '{ "id": "6f0c…", "status": "PENDING", "myDecision": "PENDING",\n  "personName": "Igor", "score": 4, "sharedSkills": ["Neo4j"], "sharedInterests": ["ontology"],\n  "sharedLanguages": ["Dutch", "English"], "createdAt": "…", "person": null }', codes: ['200', '401', '403', '404'] },
     { g: 'Matches', m: 'POST', p: '/api/v1/matches/{id}/received', d: 'Confirm that this device received the push for a match. Safe to repeat; the first time is kept. 404 if that event was never sent to this device.', req: '{ "deviceId": "iphone-7f3a", "event": "MATCH_FOUND" }', res: '{ "deviceId": "iphone-7f3a", "event": "MATCH_FOUND",\n  "sentAt": "…", "receivedAt": "…" }', codes: ['200', '400', '403', '404'] },
     { g: 'Matches', m: 'POST', p: '/api/v1/matches/{id}/decision', d: 'Accept or decline. Final: repeating the same answer is fine, changing it gives 409. When the second person accepts, both get MATCH_ACCEPTED.', req: '{ "accept": true }', res: 'Match', codes: ['200', '400', '404', '409 already decided'] },
+    { g: 'Transcription', m: 'POST', p: '/api/v1/transcriptions?prompt=…', d: 'Turn one audio file (a meeting chunk of about 30 s) into text with OpenAI gpt-transcribe. Send the file itself as the request body with its Content-Type: audio/mp4 (m4a), audio/mpeg, audio/wav, audio/webm, audio/ogg or audio/flac, up to 25 MB. The optional prompt (up to 2000 characters, URL-encoded) gives context, such as the end of the previous chunk. The OpenAI key stays on the server, and nothing is stored: not the audio, not the text.', req: 'Content-Type: audio/mp4\n\n<the m4a file\'s bytes>', res: '{ "text": "Goedemorgen allemaal, zullen we beginnen?",\n  "languages": ["nl"], "model": "gpt-transcribe" }', codes: ['200', '400 empty or unreadable audio', '401', '403', '413', '415 not audio', '502 UPSTREAM_ERROR', '503 AI_UNAVAILABLE'] },
+    { g: 'Meetings', m: 'POST', p: '/api/v1/meetings', d: 'Register a meeting you organise so others can join it by QR code. meetingId is the Meeting node\'s id. joinUrl is what the QR code shows: PUBLIC_BASE_URL/join/{id}, which opens the app. Repeating is fine; someone else\'s meeting id gives 409.', req: '{ "meetingId": "ada:meeting:mx5y8elf-v8hw27" }', res: '{ "meetingId": "ada:meeting:mx5y8elf-v8hw27", "createdAt": "…",\n  "joinUrl": "https://192.168.1.100:8443/join/ada%3Ameeting%3Amx5y8elf-v8hw27" }', codes: ['201 new', '200 known', '400', '401', '403', '409'] },
+    { g: 'Meetings', m: 'GET', p: '/join/{id}', auth: 'public', d: 'The QR code\'s link. Answers 302 to bigbrain://join?meeting={id}, so the phone\'s camera opens Safari, which offers to open the app. Touches no data.', res: '302 Location: bigbrain://join?meeting=ada%3Ameeting%3Amx5y8elf-v8hw27', codes: ['302'] },
+    { g: 'Meetings', m: 'POST', p: '/api/v1/meetings/{id}/join', d: 'Join a meeting after scanning its QR code. You join as the Person your account registered (personId at device registration), so register first. name is shown to the organiser. The organiser gets MEETING_PARTICIPANT_JOINED the first time; joining again changes nothing.', req: '{ "name": "Bea" }', res: '{ "meetingId": "ada:meeting:mx5y8elf-v8hw27", "joinedAt": "…" }', codes: ['200', '401', '403', '404', '409 own meeting / no personId'] },
+    { g: 'Meetings', m: 'GET', p: '/api/v1/meetings/{id}/participants', d: 'Who joined a meeting you organise. For anyone else the meeting does not exist (404). After the organiser syncs the meeting\'s node, every participant gets MEETING_SHARED once.', res: '{ "participants": [\n    { "personId": "bea", "name": "Bea", "joinedAt": "…" } ] }', codes: ['200', '401', '403', '404'] },
+    { g: 'Topics', m: 'POST', p: '/api/v1/topics/extract', d: 'The subjects of conversation of a finished meeting: at most 10, ranked by gpt-6-luna. depth (1-5) is how substantively a topic was discussed, frequency (1-5) how often it came up; depth weighs more, so small talk mentioned often ranks below an in-depth discussion. Names are always English and singular (\'ontology\', not \'ontologies\'), whatever language was spoken, so topics match across meetings. Call it once, after recording stopped and the whole transcript is in. Nothing is stored and nothing goes into the graph.', req: '{ "transcript": "Goedemorgen allemaal… (up to 400,000 characters)" }', res: '{ "topics": [\n    { "name": "paper recycling", "rank": 1, "frequency": 4, "depth": 5 },\n    { "name": "weather", "rank": 2, "frequency": 5, "depth": 1 } ],\n  "model": "gpt-6-luna" }', codes: ['200', '400', '401', '403', '422 model refused', '502 UPSTREAM_ERROR', '503 AI_UNAVAILABLE'] },
     { g: 'Brain', m: 'GET', p: '/api/v1/brain/status', d: 'A summary of the shared brain. Needs membership, so register a device first.', res: '{ "brainId": "default", "graphVersion": 7,\n  "lastCommittedAt": "…", "knowledge": { "nodes": 1284, "relationships": 3310 },\n  "members": 2, "activeDevices": 3, "openConflicts": 1 }', codes: ['200', '401', '403'] },
   ];
   const idx = document.getElementById('index'), eps = document.getElementById('eps');

@@ -22,6 +22,7 @@ export interface MatchRecord {
   id: string;
   createdAt: string;
   skillIds: string[];
+  interestIds: string[];
   languageIds: string[];
   score: number;
   mine: MatchDecision;
@@ -88,11 +89,13 @@ const ADDED_COLUMNS: Record<string, string> = {
   shared_language_ids: "TEXT NOT NULL DEFAULT '[]'",
   score: 'INTEGER NOT NULL DEFAULT 0',
   met_at: 'TEXT',
+  shared_interest_ids: "TEXT NOT NULL DEFAULT '[]'",
 };
 
 /** What two people share, and the score that follows from it. */
 export interface SharedThings {
   skillIds: string[];
+  interestIds: string[];
   languageIds: string[];
   score: number;
 }
@@ -127,17 +130,17 @@ export class MatchStore {
   upsert(uid: string, otherUid: string, shared: SharedThings, matchId: string, now: string): { id: string; created: boolean } {
     const [a, b] = [uid, otherUid].sort() as [string, string];
     const pairKey = `${a}|${b}`;
-    const values = [JSON.stringify(shared.skillIds), JSON.stringify(shared.languageIds), shared.score];
+    const values = [JSON.stringify(shared.skillIds), JSON.stringify(shared.interestIds), JSON.stringify(shared.languageIds), shared.score];
     return this.atomic(() => {
       const existing = this.db.prepare('SELECT id FROM matches WHERE pair_key = ?').get(pairKey) as { id: string } | undefined;
       if (existing) {
-        this.db.prepare('UPDATE matches SET shared_skill_ids = ?, shared_language_ids = ?, score = ? WHERE id = ?').run(...values, existing.id);
+        this.db.prepare('UPDATE matches SET shared_skill_ids = ?, shared_interest_ids = ?, shared_language_ids = ?, score = ? WHERE id = ?').run(...values, existing.id);
         return { id: existing.id, created: false };
       }
       this.db
         .prepare(
-          `INSERT INTO matches (id, uid_a, uid_b, pair_key, shared_skill_ids, shared_language_ids, score, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO matches (id, uid_a, uid_b, pair_key, shared_skill_ids, shared_interest_ids, shared_language_ids, score, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(matchId, a, b, pairKey, ...values, now);
       this.insertEvent({ matchId, event: 'MATCH_CREATED' }, now);
@@ -159,6 +162,7 @@ export class MatchStore {
         id: row.id as string,
         createdAt: row.created_at as string,
         skillIds: JSON.parse(row.shared_skill_ids as string) as string[],
+        interestIds: JSON.parse(row.shared_interest_ids as string) as string[],
         languageIds: JSON.parse(row.shared_language_ids as string) as string[],
         score: row.score as number,
         mine: (isA ? row.decision_a : row.decision_b) as MatchDecision,

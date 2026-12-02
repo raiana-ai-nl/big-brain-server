@@ -9,6 +9,7 @@ import { linkDevicesToPerson, loadOwnedDevice } from './devices.js';
 import type { EntityResolver } from './entity-resolution.js';
 import type { MatchCandidate, MatchingService } from './matching.js';
 import type { MeetupService } from './meetups.js';
+import type { MeetingService } from './meetings.js';
 import { INTERNAL_PROPERTY_PREFIX, ownerKey, type ReconciliationService } from './reconciliation.js';
 
 const PROPERTY_KEY = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
@@ -72,6 +73,7 @@ export class SynchronisationService {
     private readonly reconciler: ReconciliationService,
     private readonly matching: MatchingService,
     private readonly meetups: MeetupService,
+    private readonly meetings: MeetingService,
     private readonly config: Pick<AppConfig, 'brainId' | 'sync'>,
     private readonly log: FastifyBaseLogger,
   ) {}
@@ -93,7 +95,7 @@ export class SynchronisationService {
       source: payload.source,
     };
 
-    const { result, candidates } = await this.db.write('sync.push', async (tx) => {
+    const { result, candidates, syncedMeetings } = await this.db.write('sync.push', async (tx) => {
       await loadOwnedDevice(tx, identity.uid, payload.deviceId, { requireActive: true });
       await this.assertMember(tx, identity.uid);
 
@@ -117,8 +119,10 @@ export class SynchronisationService {
       );
       // This batch may have brought in the user's Person node.
       await linkDevicesToPerson(tx, identity.uid);
-      // Anyone who now shares a Skill with this person becomes a match, once this commits.
+      // Anyone who now shares a Skill or an Interest with this person becomes a match, once this commits.
       const candidates = await this.matching.findCandidates(tx, identity.uid);
+      // Meetings this person organises whose knowledge is now in the brain: their participants get told.
+      const syncedMeetings = await this.meetings.syncedMeetings(tx, identity.uid, payload.nodes.map((n) => n.id));
 
       const graphVersion = outcome.changed ? nextVersion : current.version;
       if (outcome.changed) {
@@ -143,7 +147,7 @@ export class SynchronisationService {
         stats: outcome.stats,
         committedAt: now,
       };
-      return { result: syncResult, candidates };
+      return { result: syncResult, candidates, syncedMeetings };
     });
 
     const newMatches = this.recordMatches(identity.uid, candidates, result.committedAt, log);
@@ -155,6 +159,7 @@ export class SynchronisationService {
     for (const matchId of newMatches) this.matching.dispatch(matchId, 'MATCH_FOUND');
     // The pusher, or people who were waiting for one more, may now fit a meetup group.
     this.meetups.dispatch();
+    for (const meetingId of syncedMeetings) this.meetings.notifyParticipants(meetingId);
     return result;
   }
 

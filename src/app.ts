@@ -14,7 +14,10 @@ import { deviceRoutes } from './routes/devices.js';
 import { healthRoutes } from './routes/health.js';
 import { matchRoutes } from './routes/matches.js';
 import { meetupRoutes } from './routes/meetups.js';
+import { joinLinkRoutes, meetingRoutes } from './routes/meetings.js';
 import { syncRoutes } from './routes/sync.js';
+import { topicRoutes } from './routes/topics.js';
+import { transcriptionRoutes } from './routes/transcriptions.js';
 import { ErrorResponse } from './schemas/common.js';
 import { Device } from './schemas/devices.js';
 import { Match } from './schemas/matches.js';
@@ -31,10 +34,14 @@ import { MatchingService } from './services/matching.js';
 import { MeetupStore } from './services/meetup-store.js';
 import { loadMeetupSchedule, MeetupService, resourceSeeds } from './services/meetups.js';
 import { ResourceStore } from './services/resource-store.js';
+import { MeetingService } from './services/meetings.js';
 import { NotificationService, type PushTransport } from './services/notifications.js';
 import { SerialQueue } from './services/queue.js';
 import { AdditiveReconciliationService } from './services/reconciliation.js';
 import { SynchronisationService } from './services/synchronisation.js';
+import { OpenAIClient } from './services/openai.js';
+import { OpenAITopicExtractor, type TopicExtractor } from './services/topics.js';
+import { OpenAITranscriber, type Transcriber } from './services/transcription.js';
 import type { IdentityVerifier } from './types/identity.js';
 
 export interface AppOverrides {
@@ -42,6 +49,10 @@ export interface AppOverrides {
   verifier?: IdentityVerifier;
   /** Replace FCM delivery (tests). */
   push?: PushTransport;
+  /** Replace OpenAI transcription (tests). */
+  transcriber?: Transcriber;
+  /** Replace OpenAI topic extraction (tests). */
+  topics?: TopicExtractor;
   /** Fastify logger option (tests pass false). */
   logger?: FastifyServerOptions['logger'];
 }
@@ -58,7 +69,10 @@ export interface AppServices {
   meetupStore: MeetupStore;
   resources: ResourceStore;
   notifications: NotificationService;
+  meetings: MeetingService;
   access: AccessPolicy;
+  transcriber: Transcriber;
+  topics: TopicExtractor;
 }
 
 export type App = FastifyInstance & { services: AppServices };
@@ -122,10 +136,17 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     } else if ((err as FastifyError).code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
       statusCode = 413;
       code = 'PAYLOAD_TOO_LARGE';
-      message = `Request body exceeds ${config.bodyLimitBytes} bytes`;
+      message = `Request body exceeds ${request.routeOptions.bodyLimit ?? config.bodyLimitBytes} bytes`;
     } else if ((err as FastifyError).statusCode && (err as FastifyError).statusCode! < 500) {
       statusCode = (err as FastifyError).statusCode!;
-      code = statusCode === 404 ? 'NOT_FOUND' : statusCode === 401 ? 'UNAUTHENTICATED' : 'VALIDATION_FAILED';
+      code =
+        statusCode === 404
+          ? 'NOT_FOUND'
+          : statusCode === 401
+            ? 'UNAUTHENTICATED'
+            : statusCode === 415
+              ? 'UNSUPPORTED_MEDIA_TYPE'
+              : 'VALIDATION_FAILED';
       message = err.message;
     }
 
@@ -179,6 +200,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   if (schedule) resources.sync(resourceSeeds(schedule), new Date().toISOString());
   const meetups = new MeetupService(db, meetupStore, matching, resources, notifications, schedule, config.meetup.minSize, log);
   if (schedule) log.info({ slots: schedule.slots.length, minSize: config.meetup.minSize }, 'Meetups enabled');
+  const meetings = new MeetingService(db, notifications, config.meetings, config.brainId, log);
   const sync = new SynchronisationService(
     db,
     new ExactDeduplicationService(),
@@ -186,9 +208,17 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     new AdditiveReconciliationService(),
     matching,
     meetups,
+    meetings,
     config,
     log,
   );
+
+  const openai = new OpenAIClient(config, log);
+  const transcriber = overrides.transcriber ?? new OpenAITranscriber(openai, config.transcription.model);
+  const topics = overrides.topics ?? new OpenAITopicExtractor(openai, config.topics.model);
+  if (!openai.enabled) {
+    log.warn('OPENAI_API_KEY is not set: /api/v1/transcriptions and /api/v1/topics/extract answer 503 AI_UNAVAILABLE');
+  }
 
   let shuttingDown = false;
   app.addHook('preClose', async () => {
@@ -205,6 +235,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   // ---- Routes -------------------------------------------------------------
   await registerSwagger(app, config.apiDocsEnabled);
   await app.register(authPlugin, { verifier, access });
+  await app.register(joinLinkRoutes, { meetings });
   await app.register(healthRoutes, { db, queue, notifications, isShuttingDown: () => shuttingDown });
   if (config.debugKgViewEnabled) {
     log.warn('ENABLE_DEBUG_KG_VIEW is on: the entire knowledge graph is served UNAUTHENTICATED at /debug/kg. Disable it in production.');
@@ -218,10 +249,13 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
       await api.register(brainRoutes, { sync });
       await api.register(matchRoutes, { matching });
       await api.register(meetupRoutes, { meetups });
+      await api.register(meetingRoutes, { meetings });
+      await api.register(transcriptionRoutes, { transcriber, maxAudioBytes: config.transcription.maxAudioBytes });
+      await api.register(topicRoutes, { extractor: topics, maxTranscriptChars: config.topics.maxTranscriptChars });
     },
     { prefix: '/api/v1' },
   );
 
-  const services: AppServices = { config, queue, db, devices, sync, matching, matchStore, meetups, meetupStore, resources, notifications, access };
+  const services: AppServices = { config, queue, db, devices, sync, matching, matchStore, meetups, meetupStore, resources, notifications, meetings, access, transcriber, topics };
   return Object.assign(app, { services });
 }

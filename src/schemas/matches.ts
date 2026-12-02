@@ -10,6 +10,7 @@ export const MatchedPerson = Type.Object({
   name: Type.Union([Type.String(), Type.Null()]),
   headline: Type.Union([Type.String(), Type.Null()]),
   skills: Type.Array(Type.String()),
+  interests: Type.Array(Type.String()),
 });
 
 /**
@@ -23,9 +24,11 @@ export const Match = Type.Object(
     myDecision: MatchDecision,
     /** The other person's name: shown with the match request, before anyone decided. */
     personName: Type.Union([Type.String(), Type.Null()]),
-    /** One point per shared skill and per shared language: higher means more in common. */
+    /** One point per shared skill, interest and language: higher means more in common. */
     score: Type.Integer({ minimum: 0 }),
     sharedSkills: Type.Array(Type.String()),
+    /** Interests both people have, including topics of their meetings. */
+    sharedInterests: Type.Array(Type.String()),
     sharedLanguages: Type.Array(Type.String()),
     createdAt: Type.String(),
     person: Type.Union([MatchedPerson, Type.Null()]),

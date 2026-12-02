@@ -7,11 +7,11 @@ import type { DatabaseService, Tx } from './database.js';
 import { loadOwnedDevice } from './devices.js';
 import type { MatchRecord, MatchStore, NewMatchEvent, SharedThings } from './match-store.js';
 import type { MeetupStore } from './meetup-store.js';
-import type { NotificationEvent, NotificationService, PushPayload } from './notifications.js';
+import type { NotificationService, PushPayload } from './notifications.js';
 import { ownerKey, publicProperties } from './reconciliation.js';
 
-/** The two pushes about a pair match. They carry the score but never a name: names travel only over the API. */
-type MatchNotification = Exclude<NotificationEvent, 'MEETUP_INVITE'>;
+/** The two pushes about a pair match; meetings and meetups send their own. They carry the score but never a name. */
+type MatchNotification = 'MATCH_FOUND' | 'MATCH_ACCEPTED';
 
 const ALERTS: Record<MatchNotification, (score: number) => { title: string; body: string }> = {
   MATCH_FOUND: (score) => ({ title: 'Big Brain', body: `You have a new match (score ${score})` }),
@@ -24,6 +24,8 @@ const ALERTS: Record<MatchNotification, (score: number) => { title: string; body
  */
 const RULES = [
   { kind: 'skillIds', relationship: 'HAS_SKILL', label: 'Skill', points: 1, makesMatch: true },
+  // Interests include the topics of a person's meetings.
+  { kind: 'interestIds', relationship: 'INTERESTED_IN', label: 'Interest', points: 1, makesMatch: true },
   // Languages never make a match on their own: nearly everyone shares one.
   { kind: 'languageIds', relationship: 'SPEAKS', label: 'Language', points: 1, makesMatch: false },
 ] as const;
@@ -31,12 +33,12 @@ const RULES = [
 // Stored knowledge properties are the values phones sent, without the server's own bb_* fields.
 const shared = (props: Record<string, unknown>) => publicProperties(props) as NonNullable<SyncNode['properties']>;
 
-/** Another account whose Person shares at least one Skill with the pusher, with everything the two share. */
+/** Another account whose Person shares at least one Skill or Interest with the pusher, with everything the two share. */
 export type MatchCandidate = { uid: string } & SharedThings;
 
 /**
- * Finds people who share a Skill, and runs the match between them. The graph
- * only says who shares a skill and, once both accepted, who is MATCHED_WITH
+ * Finds people who share a Skill or an Interest, and runs the match between them.
+ * The graph only says who shares a skill or interest and, once both accepted, who is MATCHED_WITH
  * whom. Pending matches, decisions and the log of what was sent live in SQLite.
  * Where and when two people meet is theirs to agree on; the server only
  * records, later, that they met.
@@ -50,7 +52,7 @@ export class MatchingService {
     private readonly log: FastifyBaseLogger,
   ) {}
 
-  /** Inside the push transaction: every other account whose Person shares a Skill with this one, scored. */
+  /** Inside the push transaction: every other account whose Person shares a Skill or Interest with this one, scored. */
   async findCandidates(tx: Tx, uid: string): Promise<MatchCandidate[]> {
     const byUid = new Map<string, MatchCandidate & { matched: boolean }>();
     for (const rule of RULES) {
@@ -62,7 +64,7 @@ export class MatchingService {
         { uid },
       );
       for (const row of rows) {
-        const candidate = byUid.get(row.uid) ?? { uid: row.uid, skillIds: [], languageIds: [], score: 0, matched: false };
+        const candidate = byUid.get(row.uid) ?? { uid: row.uid, skillIds: [], interestIds: [], languageIds: [], score: 0, matched: false };
         candidate[rule.kind] = [...row.ids].sort();
         candidate.score += row.ids.length * rule.points;
         candidate.matched ||= rule.makesMatch;
@@ -268,15 +270,18 @@ export class MatchingService {
     const accepted = record.mine === 'ACCEPTED' && record.theirs === 'ACCEPTED';
     // The other person's decline is never shown: it looks like a pending match.
     const status: MatchDecision = record.mine === 'DECLINED' ? 'DECLINED' : accepted ? 'ACCEPTED' : 'PENDING';
-    // The name is shown with the match request; headline and skills only once both accepted.
-    const other = await tx.one<{ name: string | null; headline: string | null; skills: (string | null)[] }>(
+    // The name is shown with the match request; headline, skills and interests only once both accepted.
+    const other = await tx.one<{ name: string | null; headline: string | null; skills: (string | null)[]; interests: (string | null)[] }>(
       `MATCH (u:SystemUser {uid: $uid})
        MATCH (p:Knowledge {bb_id: u.personId})
        OPTIONAL MATCH (p)-[:HAS_SKILL]->(s:Skill)
-       RETURN p.name AS name, p.headline AS headline, collect(s.name) AS skills`,
+       WITH p, collect(s.name) AS skills
+       OPTIONAL MATCH (p)-[:INTERESTED_IN]->(i:Interest)
+       RETURN p.name AS name, p.headline AS headline, skills, collect(i.name) AS interests`,
       { uid: record.otherUid },
     );
     const person = accepted ? other : undefined;
+    const strings = (list: (string | null)[]) => list.filter((s): s is string => typeof s === 'string').sort();
     return {
       id: record.id,
       status,
@@ -284,10 +289,11 @@ export class MatchingService {
       personName: other?.name ?? null,
       score: record.score,
       sharedSkills: await names(record.skillIds),
+      sharedInterests: await names(record.interestIds),
       sharedLanguages: await names(record.languageIds),
       createdAt: record.createdAt,
       person: person
-        ? { name: person.name ?? null, headline: person.headline ?? null, skills: person.skills.filter((s): s is string => typeof s === 'string').sort() }
+        ? { name: person.name ?? null, headline: person.headline ?? null, skills: strings(person.skills), interests: strings(person.interests) }
         : null,
       met: record.met,
     };

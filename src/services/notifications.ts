@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { DatabaseService } from './database.js';
 
-export const NOTIFICATION_EVENTS = ['MATCH_FOUND', 'MATCH_ACCEPTED', 'MEETUP_INVITE'] as const;
+export const NOTIFICATION_EVENTS = ['MATCH_FOUND', 'MATCH_ACCEPTED', 'MEETUP_INVITE', 'MEETING_PARTICIPANT_JOINED', 'MEETING_SHARED'] as const;
 export type NotificationEvent = (typeof NOTIFICATION_EVENTS)[number];
 
 /**
