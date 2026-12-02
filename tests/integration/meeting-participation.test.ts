@@ -129,4 +129,53 @@ describe('meeting participation by QR code', () => {
     expect((await call('bob', 'POST', '/sync/push', batch)).statusCode).toBe(200);
     expect(await sent('MEETING_SHARED')).toHaveLength(0);
   });
+
+  it('a participant reads the meeting once the organiser shared it, and adds its topics as their own', async () => {
+    const { alice, bob } = await setup();
+    await call('bob', 'POST', `${meetingPath}/join`, { name: 'Bea' });
+    expect((await call('bob', 'GET', meetingPath)).statusCode).toBe(404); // not synced yet
+    expect((await call('bob', 'GET', '/meetings/joined')).json().meetings).toEqual([]);
+
+    await call('alice', 'POST', '/sync/push', meetingBatch(alice.deviceId, { id: 'bea', name: 'Bea' }));
+    const joined = (await call('bob', 'GET', '/meetings/joined')).json().meetings;
+    expect(joined).toEqual([{ meetingId: MEETING, joinedAt: expect.any(String) }]);
+
+    const res = await call('bob', 'GET', meetingPath);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      meetingId: MEETING,
+      title: 'Meeting',
+      startedAt: null,
+      endedAt: null,
+      durationMs: 60_000,
+      languages: [],
+      organiser: { personId: 'ada', name: 'Ada' },
+      joinedAt: joined[0].joinedAt,
+      topics: [{ key: 'ontology', name: 'ontology', rank: 1, frequency: 3, depth: 4 }],
+    });
+    expect((await call('alice', 'GET', meetingPath)).json().joinedAt).toBeNull(); // the organiser may read it too
+    await registerDevice(ctx.app, 'mallory', { personId: 'mal' });
+    expect((await call('mallory', 'GET', meetingPath)).statusCode).toBe(404); // did not join
+
+    // Bea's phone saves the meeting and its topics as her interests, then syncs (participation.ts).
+    const mine = {
+      deviceId: bob.deviceId,
+      batchId: 'joined-1',
+      sequence: 1,
+      timestamp: '2026-12-02T11:00:00Z',
+      nodes: [
+        { id: 'bea', labels: ['Person'], properties: { name: 'Bea' } },
+        { id: MEETING, labels: ['Meeting'], properties: { title: 'Meeting', durationMs: 60_000 } },
+        { id: 'Interest:ontology', labels: ['Interest'], properties: { key: 'ontology', name: 'ontology' } },
+      ],
+      relationships: [
+        { type: 'ATTENDED', from: 'bea', to: MEETING },
+        { type: 'DISCUSSED', from: MEETING, to: 'Interest:ontology', properties: { rank: 1, frequency: 3, depth: 4 } },
+        { type: 'INTERESTED_IN', from: 'bea', to: 'Interest:ontology' },
+      ],
+    };
+    expect((await call('bob', 'POST', '/sync/push', mine)).statusCode).toBe(200);
+    const matches = (await call('bob', 'GET', '/matches')).json().matches;
+    expect(matches[0]).toMatchObject({ sharedInterests: ['ontology'] });
+  });
 });

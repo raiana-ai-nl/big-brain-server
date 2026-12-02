@@ -442,6 +442,8 @@ Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404
 | POST | `/api/v1/meetings` | Register a meeting you organise (`{meetingId}`); returns the QR code's `joinUrl` (201 new, 200 known) |
 | POST | `/api/v1/meetings/:id/join` | Join a meeting after scanning its QR code (`{name?}`); the organiser gets a push |
 | GET | `/api/v1/meetings/:id/participants` | Who joined (organiser only) |
+| GET | `/api/v1/meetings/:id` | A meeting you organised or joined: details, organiser and topics (404 until the organiser synced it) |
+| GET | `/api/v1/meetings/joined` | Meetings you joined that their organiser has synced |
 | GET | `/join/:id` | The QR code's link (no auth): 302 to `bigbrain://join?meeting=<id>` |
 | POST | `/api/v1/topics/extract` | Up to 10 ranked topics of a finished meeting's transcript (`{transcript}`) |
 
@@ -533,7 +535,8 @@ The organiser's phone registers each meeting it records, and shows the join link
 4. **Organiser is told**: the first join sends `MEETING_PARTICIPANT_JOINED` (`meetingId` only) to the organiser's devices, and `GET /api/v1/meetings/:id/participants` returns `{"participants": [{"personId", "name", "joinedAt"}]}`. Only the organiser can read it (404 for anyone else).
 5. **Participants are told**: when a sync push by the organiser contains the meeting's node (the app pushes the meeting, its participants and topics after topic extraction), `MEETING_SHARED` (`meetingId` only) goes to every participant's device, once per device (recorded as `SYSTEM_NOTIFIED`). Syncing again or later pushes don't repeat it; a participant who joins later is told after the organiser's next push.
 
-What the participant's app does with `MEETING_SHARED` is not built yet.
+6. **Participants fetch it**: on `MEETING_SHARED`, the participant's app calls `GET /api/v1/meetings/:id`: `{"meetingId", "title", "startedAt", "endedAt", "durationMs", "languages", "organiser": {"personId", "name"}, "joinedAt", "topics": [{"key", "name", "rank", "frequency", "depth"}]}`, read from the organiser's synced knowledge (the `Meeting` node and its `DISCUSSED` Interests, best ranked first). The transcript is not included: it never leaves the organiser's phone. Only the organiser and people who joined may read it (404 for anyone else, and until the organiser synced it). `GET /api/v1/meetings/joined` lists the meetings you joined that are ready, so an app that missed the push can catch up.
+7. **Participants sync it**: the participant's app saves the meeting from their side (`ATTENDED`, the organiser's `ORGANISED`, `MET`, `DISCUSSED`) with every topic as their own `INTERESTED_IN`, and pushes it. Their interests then come from their own phone, and interest matching picks them up.
 
 **Push-notification payload** (FCM `data`): `{ "event": "MATCH_FOUND", "matchId": "…", "score": "3" }`, with the notification text "You have a new match (score 3)". The name is never in a push: the app reads it from `GET /matches`. Events: `MATCH_FOUND` (a new match, to both people), `MATCH_ACCEPTED` (both accepted, to both people), `MEETING_PARTICIPANT_JOINED` (`meetingId`; someone joined, to the organiser: "Someone joined your meeting") and `MEETING_SHARED` (`meetingId`; the organiser synced a meeting you joined, to each participant: "A meeting you joined is ready").
 

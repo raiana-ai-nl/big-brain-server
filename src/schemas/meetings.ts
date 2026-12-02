@@ -35,3 +35,29 @@ export const MeetingParticipants = Type.Object({
     }),
   ),
 });
+
+const Nullable = <T extends Parameters<typeof Type.Union>[0][number]>(t: T) => Type.Union([t, Type.Null()]);
+
+export const SharedMeeting = Type.Object({
+  meetingId: Type.String(),
+  title: Nullable(Type.String()),
+  startedAt: Nullable(Type.String()),
+  endedAt: Nullable(Type.String()),
+  durationMs: Nullable(Type.Number()),
+  languages: Type.Array(Type.String()),
+  organiser: Type.Object({ personId: Type.String(), name: Nullable(Type.String()) }),
+  joinedAt: Nullable(Type.String()),
+  topics: Type.Array(
+    Type.Object({
+      key: Type.String(),
+      name: Type.String(),
+      rank: Type.Number(),
+      frequency: Type.Number(),
+      depth: Type.Number(),
+    }),
+  ),
+});
+
+export const JoinedMeetings = Type.Object({
+  meetings: Type.Array(Type.Object({ meetingId: Type.String(), joinedAt: Type.String() })),
+});
