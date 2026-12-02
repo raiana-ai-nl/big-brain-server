@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { toCloud } from '../../src/services/status.js';
+import { MAX_GRAPH_NODES, toCloud, toGraph } from '../../src/services/status.js';
 import { auth, createTestApp, registerDevice, type TestContext } from '../helpers/app.js';
 
 type User = 'alice' | 'bob' | 'mallory';
@@ -67,7 +67,7 @@ describe('public status board', () => {
   });
 
   it('is empty on a fresh brain', async () => {
-    expect(await status()).toMatchObject({ counters: { people: 0, meetings: 0, topicsDiscussed: 0, matches: 0 }, topics: [], skills: [] });
+    expect(await status()).toMatchObject({ counters: { people: 0, meetings: 0, topicsDiscussed: 0, matches: 0 }, topics: [], skills: [], graph: { nodes: [], links: [] } });
   });
 
   it('counts people, meetings, discussed topics and matches, and weighs the clouds', async () => {
@@ -93,6 +93,16 @@ describe('public status board', () => {
       { text: 'Cypher', weight: 3 },
       { text: 'Rust', weight: 1 },
     ]);
+    // Linked: discussed in the same meeting (strongest first), or shared interests of one person.
+    expect(body.graph.links).toEqual([
+      { source: 'Agents', target: 'Graph RAG', meetings: 1, people: 0 },
+      { source: 'Graph RAG', target: 'Sailing', meetings: 0, people: 1 },
+    ]);
+    expect(body.graph.nodes).toEqual([
+      { text: 'Graph RAG', weight: 3 },
+      { text: 'Agents', weight: 1 },
+      { text: 'Sailing', weight: 1 },
+    ]);
   });
 });
 
@@ -110,5 +120,26 @@ describe('toCloud', () => {
       { text: 'Neo4j', weight: 3 },
     ]);
     expect(toCloud(Array.from({ length: 80 }, (_, i) => ({ name: `w${i}`, weight: i + 1 })))).toHaveLength(50);
+  });
+});
+
+describe('toGraph', () => {
+  it('merges spellings, ranks shared meetings above shared people and caps the nodes', () => {
+    const g = toGraph(
+      [{ a: 'Neo4j', b: 'RAG', n: 1 }],
+      [
+        { a: 'neo4j', b: 'rag', n: 1 },
+        { a: 'Coffee', b: 'Tea', n: 2 },
+      ],
+      [{ text: 'Neo4j', weight: 7 }],
+    );
+    expect(g.links).toEqual([
+      { source: 'Neo4j', target: 'RAG', meetings: 1, people: 1 },
+      { source: 'Coffee', target: 'Tea', meetings: 0, people: 2 },
+    ]);
+    expect(g.nodes[0]).toEqual({ text: 'Neo4j', weight: 7 });
+
+    const star = Array.from({ length: 60 }, (_, i) => ({ a: 'hub', b: `t${i}`, n: 1 }));
+    expect(toGraph(star, [], []).nodes.length).toBeLessThanOrEqual(MAX_GRAPH_NODES);
   });
 });

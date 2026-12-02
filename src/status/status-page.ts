@@ -141,7 +141,7 @@ h1 span { color: var(--muted); }
 }
 
 /* Word-cloud panels */
-.clouds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); min-height: 0; }
+.clouds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); min-height: 0; }
 .panel {
   position: relative; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
   border-radius: 22px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow);
@@ -171,6 +171,21 @@ h1 span { color: var(--muted); }
   0%, 100% { box-shadow: 0 0 0 0 rgba(123, 92, 196, .28); }
   50% { box-shadow: 0 0 0 .14em rgba(123, 92, 196, 0); }
 }
+/* Topic graph */
+.graph { position: relative; flex: 1; min-height: 0; margin: clamp(6px, .6vw, 12px); }
+.graph svg { position: absolute; inset: 0; overflow: visible; }
+.legend { display: flex; gap: 14px; font-size: clamp(11px, .8vw, 13px); color: var(--muted); white-space: nowrap; }
+.legend i { display: inline-block; width: 18px; vertical-align: middle; margin-right: 6px; border-top: 2px solid #7b5cc4; opacity: .7; }
+.legend i.dashed { border-top: 2px dashed #b9bfcc; opacity: 1; }
+.gn { transition: opacity .6s ease; }
+.gn .pop { transform-box: fill-box; transform-origin: center; animation: nodeIn .9s var(--ease) both; }
+.gn.gone { opacity: 0; }
+.gn .ripple { stroke-width: 2; opacity: 0; transform-box: fill-box; transform-origin: center; animation: ripple 1.4s ease-out .1s; }
+.gl { font-family: var(--display); font-weight: 600; font-size: clamp(11px, .78vw, 14px); fill: var(--ink-soft); paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; }
+.gk { stroke-linecap: round; transition: opacity .6s ease; }
+.gk.gone { opacity: 0; }
+@keyframes nodeIn { 0% { transform: scale(0); opacity: 0; } 60% { transform: scale(1.18); opacity: 1; } 100% { transform: scale(1); } }
+@keyframes ripple { 0% { opacity: .7; transform: scale(1); } 100% { opacity: 0; transform: scale(2.6); } }
 .empty {
   position: absolute; inset: clamp(8px, 1vw, 18px); display: grid; place-items: center; text-align: center; padding: 16px;
   border: 1px dashed var(--line); border-radius: 18px; color: var(--muted); font-size: clamp(14px, 1.05vw, 18px);
@@ -198,6 +213,7 @@ h1 span { color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
   .logo .dot, .pill::before, .w.hottest > b::before { animation: none; }
   .w { transition-duration: .01s; }
+  .gn .ripple { animation: none; }
 }
 </style>
 </head>
@@ -257,6 +273,10 @@ h1 span { color: var(--muted); }
     <article class="panel" style="--kind:#7b5cc4">
       <div class="panel-head"><h2><span class="dot"></span>Hot topics</h2><span class="hint">sized by interest</span></div>
       <div class="cloud" id="topics" role="img" aria-label="Topics word cloud"><div class="empty">Waiting for the first conversations…</div></div>
+    </article>
+    <article class="panel" style="--kind:#3f6fdc">
+      <div class="panel-head"><h2><span class="dot"></span>Topic connections</h2><span class="legend"><span><i></i>same meeting</span><span><i class="dashed"></i>shared interest</span></span></div>
+      <div class="graph" id="graph" role="img" aria-label="Graph of connected topics"><div class="empty">Connections appear once topics are discussed together…</div></div>
     </article>
     <article class="panel" style="--kind:#12a07c">
       <div class="panel-head"><h2><span class="dot"></span>Skills in the room</h2><span class="hint">sized by people</span></div>
@@ -423,6 +443,242 @@ h1 span { color: var(--muted); }
     this.el.setAttribute('aria-label', this.el.id + ': ' + (placed.slice(0, 10).map(function (p) { return p.text; }).join(', ') || 'none yet'));
   };
 
+  // ---- Topic graph -----------------------------------------------------------
+  // A small live force layout in SVG. Nodes enter one after another, breadth-first
+  // from the heaviest topic; a link draws itself in once both its ends are there.
+
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  function svgEl(name, attrs, parent) {
+    var el = document.createElementNS(SVG_NS, name);
+    for (var k in attrs) el.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(el);
+    return el;
+  }
+
+  function TopicGraph(el, palette) {
+    var self = this;
+    this.el = el;
+    this.palette = palette;
+    this.empty = el.querySelector('.empty');
+    this.svg = svgEl('svg', { width: '100%', height: '100%' }, el);
+    this.linkLayer = svgEl('g', {}, this.svg);
+    this.sparkLayer = svgEl('g', {}, this.svg);
+    this.nodeLayer = svgEl('g', {}, this.svg);
+    this.nodes = new Map();
+    this.links = new Map();
+    this.queue = [];
+    this.wanted = { nodes: [], links: [] };
+    this.nextSpawn = 0;
+    this.maxWeight = 1;
+    this.W = el.clientWidth;
+    this.H = el.clientHeight;
+    if (window.ResizeObserver) new ResizeObserver(function () { self.W = el.clientWidth; self.H = el.clientHeight; }).observe(el);
+    else window.addEventListener('resize', function () { self.W = el.clientWidth; self.H = el.clientHeight; });
+    requestAnimationFrame(function loop(now) { self.frame(now); requestAnimationFrame(loop); });
+  }
+
+  TopicGraph.prototype.setData = function (graph, replay) {
+    var self = this;
+    if (replay) {
+      this.nodes.forEach(function (n) { self.removeNode(n); });
+      this.queue = [];
+    }
+    this.wanted = graph;
+    this.maxWeight = graph.nodes.reduce(function (m, n) { return Math.max(m, n.weight); }, 1);
+    var want = new Map(graph.nodes.map(function (n) { return [n.text.toLowerCase(), n]; }));
+
+    // Nodes that left the top: shrink them out. Nodes that stay: new weight.
+    this.nodes.forEach(function (n, key) {
+      var next = want.get(key);
+      if (!next) self.removeNode(n);
+      else { n.weight = next.weight; n.text = next.text; }
+    });
+    this.queue = this.queue.filter(function (key) { return want.has(key); });
+
+    // Links that no longer exist go; new links wait until both ends are on screen.
+    var wantLinks = new Map();
+    graph.links.forEach(function (l) {
+      var a = l.source.toLowerCase(), b = l.target.toLowerCase();
+      wantLinks.set(a + '|' + b, { a: a, b: b, meetings: l.meetings, people: l.people });
+    });
+    this.links.forEach(function (l, key) { if (!wantLinks.has(key)) self.removeLink(l); });
+    this.pendingLinks = wantLinks;
+
+    // Enter order: breadth-first from what is already there (or the heaviest topic).
+    var adj = new Map();
+    wantLinks.forEach(function (l) {
+      if (!adj.has(l.a)) adj.set(l.a, []);
+      if (!adj.has(l.b)) adj.set(l.b, []);
+      adj.get(l.a).push(l.b);
+      adj.get(l.b).push(l.a);
+    });
+    var seen = new Set(this.queue);
+    this.nodes.forEach(function (_, key) { seen.add(key); });
+    var frontier = [];
+    this.nodes.forEach(function (_, key) { frontier.push(key); });
+    var order = graph.nodes.map(function (n) { return n.text.toLowerCase(); });
+    var visit = function (start) {
+      var q = [start];
+      while (q.length) {
+        var k = q.shift();
+        (adj.get(k) || []).forEach(function (m) {
+          if (!seen.has(m)) { seen.add(m); self.queue.push(m); q.push(m); }
+        });
+      }
+    };
+    frontier.forEach(visit);
+    order.forEach(function (key) {
+      if (seen.has(key)) return;
+      seen.add(key);
+      self.queue.push(key);
+      visit(key);
+    });
+    this.empty.classList.toggle('show', graph.nodes.length === 0);
+  };
+
+  TopicGraph.prototype.radius = function (weight) {
+    var base = Math.max(5, Math.min(this.W, this.H) * 0.014);
+    return base + base * 1.6 * Math.sqrt(weight / this.maxWeight);
+  };
+
+  TopicGraph.prototype.spawn = function (key) {
+    var data = null;
+    this.wanted.nodes.forEach(function (n) { if (n.text.toLowerCase() === key) data = n; });
+    if (!data) return;
+    // Start beside a neighbour that is already on screen, else near the middle.
+    var near = null, self = this;
+    this.pendingLinks.forEach(function (l) {
+      if (near) return;
+      var other = l.a === key ? l.b : l.b === key ? l.a : null;
+      if (other && self.nodes.has(other)) near = self.nodes.get(other);
+    });
+    var angle = Math.random() * Math.PI * 2, dist = near ? 30 : Math.min(this.W, this.H) * 0.12 * Math.random();
+    var x = (near ? near.x : this.W / 2) + Math.cos(angle) * dist;
+    var y = (near ? near.y : this.H / 2) + Math.sin(angle) * dist;
+    var color = this.palette[(hash(key) >>> 9) % this.palette.length];
+    var g = svgEl('g', { 'class': 'gn' }, this.nodeLayer);
+    var pop = svgEl('g', { 'class': 'pop' }, g);
+    var ring = svgEl('circle', { 'class': 'ripple', r: 10, fill: 'none', stroke: color }, pop);
+    var halo = svgEl('circle', { r: 10, fill: color, opacity: 0.16 }, pop);
+    var dot = svgEl('circle', { r: 10, fill: color }, pop);
+    var label = svgEl('text', { 'class': 'gl', 'text-anchor': 'middle' }, pop);
+    label.textContent = data.text;
+    var r = this.radius(data.weight);
+    var node = { key: key, text: data.text, weight: data.weight, x: x, y: y, vx: 0, vy: 0, r: r * 0.2, g: g, ring: ring, halo: halo, dot: dot, label: label, phase: Math.random() * 6.28, labelW: measure(data.text, 13) };
+    this.nodes.set(key, node);
+  };
+
+  TopicGraph.prototype.removeNode = function (n) {
+    var self = this;
+    this.nodes.delete(n.key);
+    this.links.forEach(function (l) { if (l.a === n || l.b === n) self.removeLink(l); });
+    n.g.classList.add('gone');
+    setTimeout(function () { n.g.remove(); }, 700);
+  };
+
+  TopicGraph.prototype.removeLink = function (l) {
+    this.links.delete(l.key);
+    l.line.classList.add('gone');
+    setTimeout(function () { l.line.remove(); }, 700);
+    if (l.spark) l.spark.remove();
+  };
+
+  TopicGraph.prototype.addReadyLinks = function (now) {
+    var self = this;
+    if (!this.pendingLinks) return;
+    this.pendingLinks.forEach(function (l, key) {
+      if (self.links.has(key)) {
+        var live = self.links.get(key);
+        live.meetings = l.meetings; live.people = l.people; self.styleLink(live);
+        return;
+      }
+      var a = self.nodes.get(l.a), b = self.nodes.get(l.b);
+      if (!a || !b || now - Math.max(a.born, b.born) < 250) return;
+      var line = svgEl('line', { 'class': 'gk' }, self.linkLayer);
+      var spark = svgEl('circle', { 'class': 'spark', r: 3.5 }, self.sparkLayer);
+      var link = { key: key, a: a, b: b, meetings: l.meetings, people: l.people, line: line, spark: spark, start: now };
+      self.styleLink(link);
+      self.links.set(key, link);
+    });
+  };
+
+  TopicGraph.prototype.styleLink = function (l) {
+    var discussed = l.meetings > 0;
+    l.line.setAttribute('stroke', discussed ? '#7b5cc4' : '#b9bfcc');
+    l.line.setAttribute('stroke-opacity', discussed ? '0.55' : '0.9');
+    l.line.setAttribute('stroke-width', String(discussed ? Math.min(4.5, 1.4 + l.meetings * 0.8) : Math.min(2.4, 1 + l.people * 0.25)));
+    l.line.setAttribute('stroke-dasharray', discussed ? '' : '4 5');
+  };
+
+  TopicGraph.prototype.frame = function (now) {
+    var W = this.W, H = this.H, self = this;
+    if (W < 40 || H < 40) return;
+
+    // Let the next node in, faster when many are waiting.
+    if (this.queue.length && now >= this.nextSpawn) {
+      this.spawn(this.queue.shift());
+      var spawned = this.nodes.get(Array.from(this.nodes.keys()).pop());
+      if (spawned && spawned.born === undefined) spawned.born = now;
+      this.nextSpawn = now + Math.max(160, Math.min(480, 6500 / (this.queue.length + 1)));
+    }
+    this.nodes.forEach(function (n) { if (n.born === undefined) n.born = now; });
+    this.addReadyLinks(now);
+
+    var list = Array.from(this.nodes.values());
+    var L = Math.max(60, Math.min(170, Math.min(W, H) * 0.24));
+    var cx = W / 2, cy = H / 2;
+    // Repulsion between all pairs.
+    for (var i = 0; i < list.length; i++) {
+      for (var j = i + 1; j < list.length; j++) {
+        var p = list[i], q = list[j];
+        var dx = q.x - p.x, dy = q.y - p.y, d2 = dx * dx + dy * dy + 0.01, d = Math.sqrt(d2);
+        var f = Math.min(6, (L * L * 0.9) / d2);
+        var fx = (dx / d) * f, fy = (dy / d) * f;
+        p.vx -= fx; p.vy -= fy; q.vx += fx; q.vy += fy;
+      }
+    }
+    // Springs along links.
+    this.links.forEach(function (l) {
+      var dx = l.b.x - l.a.x, dy = l.b.y - l.a.y, d = Math.sqrt(dx * dx + dy * dy) + 0.01;
+      var k = 0.012 * (l.meetings > 0 ? 1.4 : 1), f = (d - L) * k;
+      l.a.vx += (dx / d) * f; l.a.vy += (dy / d) * f;
+      l.b.vx -= (dx / d) * f; l.b.vy -= (dy / d) * f;
+    });
+    var t = now / 1000;
+    list.forEach(function (n) {
+      n.vx += (cx - n.x) * 0.0025 * (H / W) + (reduceMotion ? 0 : Math.cos(t * 0.6 + n.phase) * 0.03);
+      n.vy += (cy - n.y) * 0.0035 + (reduceMotion ? 0 : Math.sin(t * 0.5 + n.phase) * 0.03);
+      n.vx *= 0.86; n.vy *= 0.86;
+      var sp = Math.sqrt(n.vx * n.vx + n.vy * n.vy);
+      if (sp > 4) { n.vx *= 4 / sp; n.vy *= 4 / sp; }
+      n.x += n.vx; n.y += n.vy;
+      var target = self.radius(n.weight);
+      n.r += (target - n.r) * 0.08;
+      var mx = Math.max(n.r + 6, n.labelW / 2 + 6);
+      n.x = Math.min(W - mx, Math.max(mx, n.x));
+      n.y = Math.min(H - n.r - 26, Math.max(n.r + 8, n.y));
+      n.g.setAttribute('transform', 'translate(' + n.x.toFixed(1) + ',' + n.y.toFixed(1) + ')');
+      n.dot.setAttribute('r', n.r.toFixed(2));
+      n.halo.setAttribute('r', (n.r + 5).toFixed(2));
+      n.ring.setAttribute('r', (n.r + 2).toFixed(2));
+      n.label.setAttribute('y', (n.r + 15).toFixed(1));
+    });
+    // Links grow from one end to the other; a spark rides along while they do.
+    this.links.forEach(function (l) {
+      var k = Math.min(1, (now - l.start) / 700), e = 1 - Math.pow(1 - k, 3);
+      var x2 = l.a.x + (l.b.x - l.a.x) * e, y2 = l.a.y + (l.b.y - l.a.y) * e;
+      l.line.setAttribute('x1', l.a.x.toFixed(1)); l.line.setAttribute('y1', l.a.y.toFixed(1));
+      l.line.setAttribute('x2', x2.toFixed(1)); l.line.setAttribute('y2', y2.toFixed(1));
+      if (l.spark) {
+        if (k >= 1) { l.spark.remove(); l.spark = null; }
+        else {
+          l.spark.setAttribute('cx', x2.toFixed(1)); l.spark.setAttribute('cy', y2.toFixed(1));
+          l.spark.setAttribute('fill', l.meetings > 0 ? '#7b5cc4' : '#12a07c');
+        }
+      }
+    });
+  };
+
   // ---- Counters -----------------------------------------------------------
 
   var counters = {};
@@ -456,16 +712,16 @@ h1 span { color: var(--muted); }
 
   var cardEls = Array.prototype.slice.call(document.querySelectorAll('.card'));
   var panelEls = Array.prototype.slice.call(document.querySelectorAll('.panel'));
-  var cardShift = 0, panelsSwapped = false;
+  var cardShift = 0, panelShift = 0;
 
   function rearrange() {
     if (reduceMotion) return;
     var items = cardEls.concat(panelEls);
     var before = items.map(function (el) { return el.getBoundingClientRect(); });
     cardShift = (cardShift + 1) % cardEls.length;
-    panelsSwapped = !panelsSwapped;
+    panelShift = (panelShift + 1) % panelEls.length;
     cardEls.forEach(function (el, i) { el.style.order = String((i + cardShift) % cardEls.length); });
-    panelEls.forEach(function (el, i) { el.style.order = String(panelsSwapped ? panelEls.length - 1 - i : i); });
+    panelEls.forEach(function (el, i) { el.style.order = String((i + panelShift) % panelEls.length); });
     items.forEach(function (el, i) {
       var a = before[i], b = el.getBoundingClientRect();
       var dx = a.left - b.left, dy = a.top - b.top;
@@ -481,6 +737,7 @@ h1 span { color: var(--muted); }
 
   var topics = new Cloud(document.getElementById('topics'), ['#7b5cc4', '#5d41a8', '#9478d6', '#c4477b', '#3f6fdc', '#6a4fb8', '#a0447f', '#8466cc'], true);
   var skills = new Cloud(document.getElementById('skills'), ['#12a07c', '#0d7a5e', '#1aa985', '#3f6fdc', '#d98a2b', '#0f8f6f', '#2f5fc8', '#0b6b52'], false);
+  var graph = new TopicGraph(document.getElementById('graph'), topics.palette);
   var liveEl = document.getElementById('live'), agoEl = document.getElementById('ago');
   var hottestEl = document.getElementById('hottest'), progressEl = document.getElementById('progress');
   var lastOk = 0, updates = 0, hottestText = null;
@@ -503,10 +760,13 @@ h1 span { color: var(--muted); }
   function apply(data) {
     updates++;
     var reshuffle = updates > 1;
-    if (updates > 1 && (updates - 1) % SHUFFLE_EVERY === 0) rearrange();
+    var shuffleTime = updates > 1 && (updates - 1) % SHUFFLE_EVERY === 0;
+    if (shuffleTime) rearrange();
     Object.keys(data.counters).forEach(function (k) { setCounter(k, data.counters[k]); });
     topics.setWords(data.topics, reshuffle);
     skills.setWords(data.skills, reshuffle);
+    // The graph builds itself up again every time the board rearranges.
+    graph.setData(data.graph, shuffleTime);
     setHottest(data.topics.length ? data.topics[0].text : '');
   }
 

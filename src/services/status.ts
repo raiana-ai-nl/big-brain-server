@@ -21,7 +21,16 @@ export interface EventStatus {
   topics: CloudWord[];
   /** Skills, weighted by the number of people who have them. */
   skills: CloudWord[];
+  /** Topics that belong together: discussed in the same meeting, or shared interests of the same people. */
+  graph: TopicGraph;
 }
+
+/** A link between two topics. `meetings`: meetings that discussed both; `people`: people interested in both. */
+export type TopicLink = { source: string; target: string; meetings: number; people: number };
+export type TopicGraph = { nodes: CloudWord[]; links: TopicLink[] };
+
+export const MAX_GRAPH_LINKS = 36;
+export const MAX_GRAPH_NODES = 24;
 
 export const MAX_CLOUD_WORDS = 50;
 /** Many screens may poll the public page: they all share one snapshot this young. */
@@ -49,6 +58,63 @@ export function toCloud(rows: Array<{ name: unknown; weight: number }>, max = MA
     .map((g) => ({ text: [...g.spellings].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]![0], weight: g.weight }))
     .sort((a, b) => b.weight - a.weight || a.text.localeCompare(b.text))
     .slice(0, max);
+}
+
+type PairRow = { a: unknown; b: unknown; n: number };
+
+/**
+ * Merge co-occurrence pairs (same spelling rules as the clouds), rank them
+ * (a shared meeting counts double), and keep the strongest links among at most
+ * MAX_GRAPH_NODES topics. Node weights come from the topic cloud when known.
+ */
+export function toGraph(meetingPairs: PairRow[], peoplePairs: PairRow[], topics: CloudWord[]): TopicGraph {
+  const label = new Map<string, string>();
+  const norm = (v: unknown): string | null => {
+    if (typeof v !== 'string') return null;
+    const text = v.trim().replace(/\s+/g, ' ');
+    if (!text) return null;
+    const key = text.toLowerCase();
+    if (!label.has(key)) label.set(key, text);
+    return key;
+  };
+  for (const t of topics) label.set(t.text.toLowerCase(), t.text);
+
+  const pairs = new Map<string, { a: string; b: string; meetings: number; people: number }>();
+  const add = (rows: PairRow[], field: 'meetings' | 'people') => {
+    for (const row of rows) {
+      const a = norm(row.a), b = norm(row.b);
+      if (!a || !b || a === b || row.n <= 0) continue;
+      const [x, y] = a < b ? [a, b] : [b, a];
+      const id = `${x}\u0000${y}`;
+      const pair = pairs.get(id) ?? { a: x, b: y, meetings: 0, people: 0 };
+      pair[field] += row.n;
+      pairs.set(id, pair);
+    }
+  };
+  add(meetingPairs, 'meetings');
+  add(peoplePairs, 'people');
+
+  const ranked = [...pairs.values()].sort(
+    (p, q) => q.meetings * 2 + q.people - (p.meetings * 2 + p.people) || (p.a + p.b).localeCompare(q.a + q.b),
+  );
+  const keep = new Set<string>();
+  const links: TopicLink[] = [];
+  for (const p of ranked) {
+    if (links.length >= MAX_GRAPH_LINKS) break;
+    const fresh = [p.a, p.b].filter((k) => !keep.has(k)).length;
+    if (keep.size + fresh > MAX_GRAPH_NODES) continue;
+    keep.add(p.a);
+    keep.add(p.b);
+    links.push({ source: label.get(p.a)!, target: label.get(p.b)!, meetings: p.meetings, people: p.people });
+  }
+
+  const cloudWeight = new Map(topics.map((t) => [t.text.toLowerCase(), t.weight]));
+  const degree = new Map<string, number>();
+  for (const l of links) for (const k of [l.source, l.target]) degree.set(k.toLowerCase(), (degree.get(k.toLowerCase()) ?? 0) + 1);
+  const nodes = [...keep]
+    .map((k) => ({ text: label.get(k)!, weight: cloudWeight.get(k) ?? degree.get(k) ?? 1 }))
+    .sort((a, b) => b.weight - a.weight || a.text.localeCompare(b.text));
+  return { nodes, links };
 }
 
 export class StatusService {
@@ -92,9 +158,22 @@ export class StatusService {
       const skills = await tx.query<{ name: unknown; n: unknown }>(
         'MATCH (p:Person)-[:HAS_SKILL]->(s:Skill) RETURN s.name AS name, count(DISTINCT p) AS n',
       );
-      return { people, meetings, discussed, interests, skills };
+      // Topics discussed in the same meeting, and topics the same people are interested in.
+      const meetingPairs = await tx.query<{ a: unknown; b: unknown; n: unknown }>(
+        `MATCH (m:Meeting)-[:DISCUSSED]->(a:Interest), (m)-[:DISCUSSED]->(b:Interest)
+         WHERE a.bb_id < b.bb_id
+         RETURN a.name AS a, b.name AS b, count(DISTINCT m) AS n`,
+      );
+      const peoplePairs = await tx.query<{ a: unknown; b: unknown; n: unknown }>(
+        `MATCH (p:Person)-[:INTERESTED_IN]->(a:Interest), (p)-[:INTERESTED_IN]->(b:Interest)
+         WHERE a.bb_id < b.bb_id
+         RETURN a.name AS a, b.name AS b, count(DISTINCT p) AS n`,
+      );
+      return { people, meetings, discussed, interests, skills, meetingPairs, peoplePairs };
     });
 
+    const topics = toCloud(graph.interests.map((r) => ({ name: r.name, weight: n(r.n) })));
+    const pairs = (rows: Array<{ a: unknown; b: unknown; n: unknown }>) => rows.map((r) => ({ a: r.a, b: r.b, n: n(r.n) }));
     return {
       generatedAt: new Date(this.now()).toISOString(),
       counters: {
@@ -103,8 +182,9 @@ export class StatusService {
         topicsDiscussed: n(graph.discussed?.n),
         matches: this.matchStore.count(),
       },
-      topics: toCloud(graph.interests.map((r) => ({ name: r.name, weight: n(r.n) }))),
+      topics,
       skills: toCloud(graph.skills.map((r) => ({ name: r.name, weight: n(r.n) }))),
+      graph: toGraph(pairs(graph.meetingPairs), pairs(graph.peoplePairs), topics),
     };
   }
 }

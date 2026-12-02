@@ -15,6 +15,20 @@ const EventStatusResponse = Type.Object({
   }),
   topics: Type.Array(CloudWord, { description: 'Up to 50 interests, weighted by INTERESTED_IN + DISCUSSED connections' }),
   skills: Type.Array(CloudWord, { description: 'Up to 50 skills, weighted by the number of people who have them' }),
+  graph: Type.Object(
+    {
+      nodes: Type.Array(CloudWord),
+      links: Type.Array(
+        Type.Object({
+          source: Type.String(),
+          target: Type.String(),
+          meetings: Type.Integer({ description: 'Meetings that discussed both topics' }),
+          people: Type.Integer({ description: 'People interested in both topics' }),
+        }),
+      ),
+    },
+    { description: 'Up to 24 topics and 36 links: topics discussed together or shared by the same people' },
+  ),
 });
 
 /**
