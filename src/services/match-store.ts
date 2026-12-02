@@ -243,6 +243,12 @@ export class MatchStore {
     }));
   }
 
+  /** How many matches exist (every pair that was ever found and not revoked). */
+  count(): number {
+    const row = this.db.prepare('SELECT count(*) AS n FROM matches').get() as { n: number | bigint };
+    return Number(row.n);
+  }
+
   /** Revoke: deletes every match this account is in, with the whole log of those matches. */
   forget(uid: string): { matches: number; events: number } {
     return this.atomic(() => {
