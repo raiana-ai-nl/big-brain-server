@@ -4,7 +4,7 @@ import { Identifier } from './common.js';
 export const MatchDecision = Type.Union([Type.Literal('PENDING'), Type.Literal('ACCEPTED'), Type.Literal('DECLINED')]);
 export type MatchDecision = Static<typeof MatchDecision>;
 
-/** The other person, revealed only once both people accepted. */
+/** The other person's profile (headline, skills), revealed only once both people accepted. */
 export const MatchedPerson = Type.Object({
   name: Type.Union([Type.String(), Type.Null()]),
   headline: Type.Union([Type.String(), Type.Null()]),
@@ -20,7 +20,12 @@ export const Match = Type.Object(
     id: Type.String(),
     status: MatchDecision,
     myDecision: MatchDecision,
+    /** The other person's name: shown with the match request, before anyone decided. */
+    personName: Type.Union([Type.String(), Type.Null()]),
+    /** One point per shared skill and per shared language: higher means more in common. */
+    score: Type.Integer({ minimum: 0 }),
     sharedSkills: Type.Array(Type.String()),
+    sharedLanguages: Type.Array(Type.String()),
     createdAt: Type.String(),
     person: Type.Union([MatchedPerson, Type.Null()]),
   },

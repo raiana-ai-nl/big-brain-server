@@ -7,13 +7,13 @@ import type { DatabaseService, Tx } from './database.js';
 import type { DeduplicationService } from './deduplication.js';
 import { linkDevicesToPerson, loadOwnedDevice } from './devices.js';
 import type { EntityResolver } from './entity-resolution.js';
-import type { MatchingService } from './matching.js';
+import type { MatchCandidate, MatchingService } from './matching.js';
 import { INTERNAL_PROPERTY_PREFIX, ownerKey, type ReconciliationService } from './reconciliation.js';
 
 const PROPERTY_KEY = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
-// Device nodes and REGISTERED links are managed by the server, never sent by phones.
+// Device nodes, REGISTERED and MATCHED_WITH links are managed by the server, never sent by phones.
 const RESERVED_LABELS = new Set(['Knowledge', 'Device']);
-const RESERVED_REL_TYPES = new Set(['REGISTERED']);
+const RESERVED_REL_TYPES = new Set(['REGISTERED', 'MATCHED_WITH']);
 
 /**
  * Semantic validation the JSON schema cannot express. Throws 400/413.
@@ -91,7 +91,7 @@ export class SynchronisationService {
       source: payload.source,
     };
 
-    const { result, newMatches } = await this.db.write('sync.push', async (tx) => {
+    const { result, candidates } = await this.db.write('sync.push', async (tx) => {
       await loadOwnedDevice(tx, identity.uid, payload.deviceId, { requireActive: true });
       await this.assertMember(tx, identity.uid);
 
@@ -115,8 +115,8 @@ export class SynchronisationService {
       );
       // This batch may have brought in the user's Person node.
       await linkDevicesToPerson(tx, identity.uid);
-      // Anyone who now shares a Skill with this person becomes a match.
-      const newMatches = await this.matching.findAndRecord(tx, identity.uid, now);
+      // Anyone who now shares a Skill with this person becomes a match, once this commits.
+      const candidates = await this.matching.findCandidates(tx, identity.uid);
 
       const graphVersion = outcome.changed ? nextVersion : current.version;
       if (outcome.changed) {
@@ -141,9 +141,10 @@ export class SynchronisationService {
         stats: outcome.stats,
         committedAt: now,
       };
-      return { result: syncResult, newMatches };
+      return { result: syncResult, candidates };
     });
 
+    const newMatches = this.recordMatches(identity.uid, candidates, result.committedAt, log);
     log.info(
       { ...logCtx, graphVersion: result.graphVersion, changed: result.changed, stats: result.stats, newMatches: newMatches.length, durationMs: Date.now() - started },
       'Sync batch committed',
@@ -151,6 +152,16 @@ export class SynchronisationService {
 
     for (const matchId of newMatches) this.matching.dispatch(matchId, 'MATCH_FOUND');
     return result;
+  }
+
+  /** The knowledge is committed already, so a failure here must not fail the push; the next push retries. */
+  private recordMatches(uid: string, candidates: MatchCandidate[], now: string, log: FastifyBaseLogger): string[] {
+    try {
+      return this.matching.record(uid, candidates, now);
+    } catch (err) {
+      log.error({ err, errorCategory: 'matching' }, 'Recording matches failed');
+      return [];
+    }
   }
 
   async brainStatus(identity: VerifiedIdentity): Promise<BrainStatus> {

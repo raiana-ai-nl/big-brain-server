@@ -4,197 +4,231 @@ import { conflict, notFound } from '../errors.js';
 import type { Match, MatchDecision, MatchReceived } from '../schemas/matches.js';
 import type { DatabaseService, Tx } from './database.js';
 import { loadOwnedDevice } from './devices.js';
+import type { MatchRecord, MatchStore, NewMatchEvent, SharedThings } from './match-store.js';
 import type { NotificationEvent, NotificationService, PushPayload } from './notifications.js';
 
-const ALERTS: Record<NotificationEvent, { title: string; body: string }> = {
-  MATCH_FOUND: { title: 'Big Brain', body: 'You have a new match' },
-  MATCH_ACCEPTED: { title: 'Big Brain', body: 'Your match accepted' },
-};
-
-// A type alias (not an interface) so it can type a query row.
-type MatchRow = {
-  id: string;
-  createdAt: string;
-  skillIds: string[];
-  mine: MatchDecision;
-  theirs: MatchDecision;
-  otherPersonId: string | null;
+// The push carries the score but never a name: names travel only over the API.
+const ALERTS: Record<NotificationEvent, (score: number) => { title: string; body: string }> = {
+  MATCH_FOUND: (score) => ({ title: 'Big Brain', body: `You have a new match (score ${score})` }),
+  MATCH_ACCEPTED: () => ({ title: 'Big Brain', body: 'Your match accepted' }),
 };
 
 /**
- * Finds people who share a Skill, and runs the match between them: who was
- * notified on which device, who confirmed receipt, who accepted. The other
- * person's data is returned only when both accepted.
+ * What counts towards a match. Each shared node adds `points` to the score.
+ * Only a rule with `makesMatch` can create a match; the others just raise the score.
+ */
+const RULES = [
+  { kind: 'skillIds', relationship: 'HAS_SKILL', label: 'Skill', points: 1, makesMatch: true },
+  // Languages never make a match on their own: nearly everyone shares one.
+  { kind: 'languageIds', relationship: 'SPEAKS', label: 'Language', points: 1, makesMatch: false },
+] as const;
+
+/** Another account whose Person shares at least one Skill with the pusher, with everything the two share. */
+export type MatchCandidate = { uid: string } & SharedThings;
+
+/**
+ * Finds people who share a Skill, and runs the match between them. The graph
+ * only says who shares a skill and, once both accepted, who is MATCHED_WITH
+ * whom. Pending matches, decisions and the log of what was sent live in SQLite.
  */
 export class MatchingService {
   constructor(
     private readonly db: DatabaseService,
+    private readonly store: MatchStore,
     private readonly notifications: NotificationService,
     private readonly log: FastifyBaseLogger,
   ) {}
 
-  /**
-   * Inside the push transaction: match this account with every other account
-   * whose Person shares a Skill. One match per pair; returns the new match ids.
-   */
-  async findAndRecord(tx: Tx, uid: string, now: string): Promise<string[]> {
-    const found = await tx.query<{ uid: string; skills: string[] }>(
-      `MATCH (me:SystemUser {uid: $uid})
-       MATCH (p:Knowledge {bb_id: me.personId})-[:HAS_SKILL]->(s:Skill)<-[:HAS_SKILL]-(q:Knowledge)
-       MATCH (other:SystemUser {personId: q.bb_id}) WHERE other.uid <> $uid
-       RETURN other.uid AS uid, collect(DISTINCT s.bb_id) AS skills`,
-      { uid },
-    );
-    const created: string[] = [];
-    for (const { uid: otherUid, skills } of found) {
-      const key = [uid, otherUid].sort().join('|');
-      const existing = await tx.one('MATCH (m:SystemMatch {key: $key}) SET m.sharedSkillIds = $skills RETURN m.matchId AS id', {
-        key,
-        skills,
-      });
-      if (existing) continue;
-      const matchId = randomUUID();
-      await tx.query(
-        `MATCH (a:SystemUser {uid: $uid}), (b:SystemUser {uid: $otherUid})
-         CREATE (m:SystemMatch {matchId: $matchId, key: $key, createdAt: $now, sharedSkillIds: $skills})
-         CREATE (a)-[:SYSTEM_IN_MATCH {decision: 'PENDING'}]->(m)
-         CREATE (b)-[:SYSTEM_IN_MATCH {decision: 'PENDING'}]->(m)`,
-        { uid, otherUid, matchId, key, now, skills },
+  /** Inside the push transaction: every other account whose Person shares a Skill with this one, scored. */
+  async findCandidates(tx: Tx, uid: string): Promise<MatchCandidate[]> {
+    const byUid = new Map<string, MatchCandidate & { matched: boolean }>();
+    for (const rule of RULES) {
+      const rows = await tx.query<{ uid: string; ids: string[] }>(
+        `MATCH (me:SystemUser {uid: $uid})
+         MATCH (p:Knowledge {bb_id: me.personId})-[:${rule.relationship}]->(s:${rule.label})<-[:${rule.relationship}]-(q:Knowledge)
+         MATCH (other:SystemUser {personId: q.bb_id}) WHERE other.uid <> $uid
+         RETURN other.uid AS uid, collect(DISTINCT s.bb_id) AS ids`,
+        { uid },
       );
-      created.push(matchId);
+      for (const row of rows) {
+        const candidate = byUid.get(row.uid) ?? { uid: row.uid, skillIds: [], languageIds: [], score: 0, matched: false };
+        candidate[rule.kind] = [...row.ids].sort();
+        candidate.score += row.ids.length * rule.points;
+        candidate.matched ||= rule.makesMatch;
+        byUid.set(row.uid, candidate);
+      }
+    }
+    return [...byUid.values()].filter((c) => c.matched).map(({ matched: _matched, ...candidate }) => candidate);
+  }
+
+  /** After the push committed: one match per pair. Returns the ids of the new ones. */
+  record(uid: string, candidates: MatchCandidate[], now: string): string[] {
+    const created: string[] = [];
+    for (const { uid: otherUid, ...shared } of candidates) {
+      const match = this.store.upsert(uid, otherUid, shared, randomUUID(), now);
+      if (match.created) created.push(match.id);
     }
     return created;
   }
 
-  /** After commit, in the background: push the event to both people's devices and record what was sent. */
+  /** In the background: push the event to both people's devices and log what was sent. */
   dispatch(matchId: string, event: NotificationEvent): void {
     this.notifications.dispatch(event, async () => {
-      // Devices of both people that have not been sent this event yet.
-      const targets = await this.db.read('matches.targets', (tx) =>
-        tx.query<{ deviceId: string }>(
-          `MATCH (m:SystemMatch {matchId: $matchId})<-[:SYSTEM_IN_MATCH]-(:SystemUser)-[:SYSTEM_OWNS]->(d:Device)
-           WHERE d.active = true AND d.pushToken IS NOT NULL
-           OPTIONAL MATCH (d)-[n:SYSTEM_NOTIFIED]->(m) WHERE n.event = $event
-           WITH d, n WHERE n IS NULL
-           RETURN d.deviceId AS deviceId`,
-          { matchId, event },
+      const { uids, score } = this.store.pairOf(matchId) ?? { uids: [], score: 0 };
+      const already = new Set(this.store.sentDeviceIds(matchId, event));
+      const devices = await this.db.read('matches.targets', (tx) =>
+        tx.query<{ deviceId: string; uid: string; active: boolean; hasToken: boolean }>(
+          `MATCH (u:SystemUser)-[:SYSTEM_OWNS]->(d:Device)
+           WHERE u.uid IN $uids
+           RETURN d.deviceId AS deviceId, u.uid AS uid, d.active = true AS active, d.pushToken IS NOT NULL AS hasToken`,
+          { uids },
         ),
       );
-      const payload: PushPayload = { event, data: { matchId }, alert: ALERTS[event] };
-      const summary = await this.notifications.sendToDevices(targets.map((t) => t.deviceId), payload);
-      if (summary.deliveredDeviceIds.length > 0) {
-        await this.db.write('matches.recordSent', (tx) =>
-          tx.query(
-            `MATCH (m:SystemMatch {matchId: $matchId})
-             UNWIND $deviceIds AS deviceId
-             MATCH (d:Device {deviceId: deviceId})
-             CREATE (d)-[:SYSTEM_NOTIFIED {event: $event, sentAt: $now}]->(m)`,
-            { matchId, event, deviceIds: summary.deliveredDeviceIds, now: new Date().toISOString() },
-          ),
+      const fresh = devices.filter((d) => !already.has(d.deviceId));
+      const targets = fresh.filter((d) => d.active && d.hasToken);
+      // A device that cannot be reached is logged too, so the log explains a push that never came.
+      const skipped: NewMatchEvent[] = fresh
+        .filter((d) => !d.active || !d.hasToken)
+        .map((d) => ({
+          matchId,
+          event: 'NOTIFICATION_SKIPPED',
+          uid: d.uid,
+          deviceId: d.deviceId,
+          notification: event,
+          detail: d.active ? 'no push token' : 'device inactive',
+        }));
+      this.store.log(skipped, new Date().toISOString());
+      const uidOf = new Map(targets.map((t) => [t.deviceId, t.uid]));
+      const entry = (deviceId: string, name: NewMatchEvent['event'], detail?: string): NewMatchEvent => ({
+        matchId,
+        event: name,
+        uid: uidOf.get(deviceId),
+        deviceId,
+        notification: event,
+        ...(detail ? { detail } : {}),
+      });
+      const payload: PushPayload = { event, data: { matchId, score: String(score) }, alert: ALERTS[event](score) };
+      try {
+        const summary = await this.notifications.sendToDevices([...uidOf.keys()], payload);
+        this.store.log(
+          [
+            ...summary.deliveredDeviceIds.map((id) => entry(id, 'NOTIFICATION_SENT')),
+            ...summary.failedDevices.map((f) => entry(f.deviceId, 'NOTIFICATION_FAILED', f.errorCode)),
+          ],
+          new Date().toISOString(),
         );
+        return summary;
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        this.store.log([...uidOf.keys()].map((id) => entry(id, 'NOTIFICATION_FAILED', detail)), new Date().toISOString());
+        throw err;
       }
-      return summary;
     });
   }
 
   async list(uid: string): Promise<Match[]> {
-    return this.db.read('matches.list', async (tx) => {
-      const rows = await this.rows(tx, uid);
-      return Promise.all(rows.map((row) => this.view(tx, row)));
-    });
+    const records = this.store.forUser(uid);
+    return this.db.read('matches.list', (tx) => Promise.all(records.map((record) => this.view(tx, record))));
   }
 
   async get(uid: string, matchId: string): Promise<Match> {
-    return this.db.read('matches.get', async (tx) => this.view(tx, await this.row(tx, uid, matchId)));
+    const record = this.find(uid, matchId);
+    return this.db.read('matches.get', (tx) => this.view(tx, record));
   }
 
   /** The phone confirms it received the push for this match on this device. */
   async markReceived(uid: string, matchId: string, deviceId: string, event: NotificationEvent): Promise<MatchReceived> {
-    return this.db.write('matches.received', async (tx) => {
-      await loadOwnedDevice(tx, uid, deviceId, { requireActive: false });
-      await this.row(tx, uid, matchId);
-      const record = await tx.one<{ sentAt: string; receivedAt: string }>(
-        `MATCH (d:Device {deviceId: $deviceId})-[n:SYSTEM_NOTIFIED]->(m:SystemMatch {matchId: $matchId}) WHERE n.event = $event
-         SET n.receivedAt = coalesce(n.receivedAt, $now)
-         RETURN n.sentAt AS sentAt, n.receivedAt AS receivedAt`,
-        { deviceId, matchId, event, now: new Date().toISOString() },
-      );
-      if (!record) throw notFound(`No ${event} notification was sent to device ${deviceId} for this match`);
-      return { deviceId, event, ...record };
-    });
+    await this.db.read('matches.received', (tx) => loadOwnedDevice(tx, uid, deviceId, { requireActive: false }));
+    this.find(uid, matchId);
+    const times = this.store.confirmReceived(matchId, uid, deviceId, event, new Date().toISOString());
+    if (!times) throw notFound(`No ${event} notification was sent to device ${deviceId} for this match`);
+    return { deviceId, event, ...times };
   }
 
   /** Accept or decline. A decision is final; when the second person accepts, both are told. */
   async decide(uid: string, matchId: string, accept: boolean): Promise<Match> {
     const decision: MatchDecision = accept ? 'ACCEPTED' : 'DECLINED';
-    const { match, nowAccepted } = await this.db.write('matches.decide', async (tx) => {
-      const before = await this.row(tx, uid, matchId);
-      if (before.mine !== 'PENDING' && before.mine !== decision) {
-        throw conflict(`You already ${before.mine === 'ACCEPTED' ? 'accepted' : 'declined'} this match`);
-      }
-      const now = new Date().toISOString();
-      await tx.query(
-        `MATCH (:SystemUser {uid: $uid})-[r:SYSTEM_IN_MATCH]->(:SystemMatch {matchId: $matchId})
-         SET r.decision = $decision, r.decidedAt = coalesce(r.decidedAt, $now)`,
-        { uid, matchId, decision, now },
-      );
-      const both = decision === 'ACCEPTED' && before.theirs === 'ACCEPTED';
-      // acceptedAt is set once, so the second accept (and only it) triggers the notification.
-      const first = both
-        ? await tx.one(
-            'MATCH (m:SystemMatch {matchId: $matchId}) WHERE m.acceptedAt IS NULL SET m.acceptedAt = $now RETURN m.matchId AS id',
-            { matchId, now },
-          )
-        : undefined;
-      return { match: await this.view(tx, { ...before, mine: decision }), nowAccepted: first !== undefined };
-    });
+    const before = this.find(uid, matchId);
+    if (before.mine !== 'PENDING' && before.mine !== decision) {
+      throw conflict(`You already ${before.mine === 'ACCEPTED' ? 'accepted' : 'declined'} this match`);
+    }
+    const now = new Date().toISOString();
+    // The graph first: a repeated accept then repairs a connection that failed to be written.
+    if (accept && before.theirs === 'ACCEPTED') await this.connect(before.uids, now);
+    const { nowAccepted } = this.store.decide(uid, matchId, decision, now);
     if (nowAccepted) {
       this.log.info({ matchId }, 'Match accepted by both people');
       this.dispatch(matchId, 'MATCH_ACCEPTED');
     }
-    return match;
+    return this.get(uid, matchId);
   }
 
-  private async rows(tx: Tx, uid: string, matchId?: string): Promise<MatchRow[]> {
-    return tx.query<MatchRow>(
-      `MATCH (:SystemUser {uid: $uid})-[mine:SYSTEM_IN_MATCH]->(m:SystemMatch)<-[theirs:SYSTEM_IN_MATCH]-(other:SystemUser)
-       WHERE other.uid <> $uid AND ($matchId IS NULL OR m.matchId = $matchId)
-       RETURN m.matchId AS id, m.createdAt AS createdAt, m.sharedSkillIds AS skillIds,
-              mine.decision AS mine, theirs.decision AS theirs, other.personId AS otherPersonId
-       ORDER BY m.createdAt, m.matchId`,
-      { uid, matchId: matchId ?? null },
+  /**
+   * Revoke: removes this account's matches, their log, and the MATCHED_WITH
+   * connections of its Person. The other person's phone is not told.
+   */
+  async forget(uid: string): Promise<{ matches: number; events: number; connections: number }> {
+    const connections = await this.db.write('matches.forget', (tx) =>
+      tx.one<{ removed: number }>(
+        `MATCH (u:SystemUser {uid: $uid})
+         MATCH (p:Knowledge {bb_id: u.personId})-[r:MATCHED_WITH]-(:Knowledge)
+         DELETE r RETURN count(r) AS removed`,
+        { uid },
+      ),
+    );
+    const removed = this.store.forget(uid);
+    this.log.info({ uid, ...removed }, 'Matches forgotten');
+    return { ...removed, connections: connections?.removed ?? 0 };
+  }
+
+  /** Both accepted: the only match fact the knowledge graph holds. */
+  private async connect(uids: [string, string], now: string): Promise<void> {
+    await this.db.write('matches.connect', (tx) =>
+      tx.query(
+        `MATCH (a:SystemUser {uid: $a}), (b:SystemUser {uid: $b})
+         MATCH (p:Knowledge {bb_id: a.personId}), (q:Knowledge {bb_id: b.personId})
+         MERGE (p)-[r:MATCHED_WITH]->(q) ON CREATE SET r.since = $now`,
+        { a: uids[0], b: uids[1], now },
+      ),
     );
   }
 
   /** 404 for a match the caller is not part of, so its existence is not revealed. */
-  private async row(tx: Tx, uid: string, matchId: string): Promise<MatchRow> {
-    const [row] = await this.rows(tx, uid, matchId);
-    if (!row) throw notFound(`Match ${matchId} not found`);
-    return row;
+  private find(uid: string, matchId: string): MatchRecord {
+    const [record] = this.store.forUser(uid, matchId);
+    if (!record) throw notFound(`Match ${matchId} not found`);
+    return record;
   }
 
-  private async view(tx: Tx, row: MatchRow): Promise<Match> {
-    const skills = await tx.query<{ name: string | null }>(
-      'UNWIND $ids AS id MATCH (s:Knowledge {bb_id: id}) RETURN s.name AS name ORDER BY name',
-      { ids: row.skillIds ?? [] },
-    );
-    const accepted = row.mine === 'ACCEPTED' && row.theirs === 'ACCEPTED';
+  private async view(tx: Tx, record: MatchRecord): Promise<Match> {
+    const names = async (ids: string[]) => {
+      const rows = await tx.query<{ name: string | null }>(
+        'UNWIND $ids AS id MATCH (s:Knowledge {bb_id: id}) RETURN s.name AS name ORDER BY name',
+        { ids },
+      );
+      return rows.map((row) => row.name).filter((name): name is string => typeof name === 'string');
+    };
+    const accepted = record.mine === 'ACCEPTED' && record.theirs === 'ACCEPTED';
     // The other person's decline is never shown: it looks like a pending match.
-    const status: MatchDecision = row.mine === 'DECLINED' ? 'DECLINED' : accepted ? 'ACCEPTED' : 'PENDING';
-    const person = accepted && row.otherPersonId
-      ? await tx.one<{ name: string | null; headline: string | null; skills: (string | null)[] }>(
-          `MATCH (p:Knowledge {bb_id: $id})
-           OPTIONAL MATCH (p)-[:HAS_SKILL]->(s:Skill)
-           RETURN p.name AS name, p.headline AS headline, collect(s.name) AS skills`,
-          { id: row.otherPersonId },
-        )
-      : undefined;
+    const status: MatchDecision = record.mine === 'DECLINED' ? 'DECLINED' : accepted ? 'ACCEPTED' : 'PENDING';
+    // The name is shown with the match request; headline and skills only once both accepted.
+    const other = await tx.one<{ name: string | null; headline: string | null; skills: (string | null)[] }>(
+      `MATCH (u:SystemUser {uid: $uid})
+       MATCH (p:Knowledge {bb_id: u.personId})
+       OPTIONAL MATCH (p)-[:HAS_SKILL]->(s:Skill)
+       RETURN p.name AS name, p.headline AS headline, collect(s.name) AS skills`,
+      { uid: record.otherUid },
+    );
+    const person = accepted ? other : undefined;
     return {
-      id: row.id,
+      id: record.id,
       status,
-      myDecision: row.mine,
-      sharedSkills: skills.map((s) => s.name).filter((n): n is string => typeof n === 'string'),
-      createdAt: row.createdAt,
+      myDecision: record.mine,
+      personName: other?.name ?? null,
+      score: record.score,
+      sharedSkills: await names(record.skillIds),
+      sharedLanguages: await names(record.languageIds),
+      createdAt: record.createdAt,
       person: person
         ? { name: person.name ?? null, headline: person.headline ?? null, skills: person.skills.filter((s): s is string => typeof s === 'string').sort() }
         : null,
