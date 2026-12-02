@@ -121,6 +121,9 @@ response.
                                 lastSequence, lastPushedVersion})
 (:Knowledge:Person {bb_id: personId})-[:REGISTERED]->(:Device)       // once that Person node is in the brain
 (:SystemBrain)-[:SYSTEM_HAS_VERSION]->(:SystemGraphVersion {brainId, version, updatedAt})
+(:SystemUser)-[:SYSTEM_ORGANISES]->(:SystemMeeting {meetingId, organiserUid, createdAt})
+(:SystemUser)-[:SYSTEM_JOINED {joinedAt, name}]->(:SystemMeeting)
+(:Device)-[:SYSTEM_NOTIFIED {event, sentAt}]->(:SystemMeeting)   // MEETING_SHARED sent to this device
 (:SystemUser)-[:SYSTEM_IN_MATCH {decision, decidedAt}]->(:SystemMatch {matchId, key, createdAt, sharedSkillIds, sharedInterestIds, acceptedAt?})
 (:Device)-[:SYSTEM_NOTIFIED {event, sentAt, receivedAt?}]->(:SystemMatch)   // sent to this device / confirmed by it
 (:SystemFactConflict {owner, deviceId, entityId, property, existingValue, incomingValue, status})
@@ -321,6 +324,10 @@ Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404
 | POST | `/api/v1/matches/:id/decision` | Accept or decline (`{accept}`), final |
 | GET | `/api/v1/brain/status` | Graph version, counts, open conflicts |
 | POST | `/api/v1/transcriptions[?prompt=…]` | Transcribe one audio file (raw body, `Content-Type: audio/mp4` …) |
+| POST | `/api/v1/meetings` | Register a meeting you organise (`{meetingId}`); returns the QR code's `joinUrl` (201 new, 200 known) |
+| POST | `/api/v1/meetings/:id/join` | Join a meeting after scanning its QR code (`{name?}`); the organiser gets a push |
+| GET | `/api/v1/meetings/:id/participants` | Who joined (organiser only) |
+| GET | `/join/:id` | The QR code's link (no auth): 302 to `bigbrain://join?meeting=<id>` |
 | POST | `/api/v1/topics/extract` | Up to 10 ranked topics of a finished meeting's transcript (`{transcript}`) |
 
 Examples (`$TOKEN` is a Firebase ID token). For a quick manual token with an email/password user, use the Auth REST API with your **Web API key**:
@@ -401,7 +408,19 @@ curl --cacert certs/rootCA.pem -H "authorization: Bearer $TOKEN" -H 'content-typ
 - **Errors:** `400 VALIDATION_FAILED` for an empty or too long transcript; `422` when the model refuses; `502 UPSTREAM_ERROR` for an incomplete or invalid answer; plus the OpenAI errors listed under [Meeting transcription](#meeting-transcription).
 - **Why Chat Completions:** OpenAI recommends the Responses API for reasoning models, but on Responses `gpt-6-luna` is reported to sometimes add a stray output item next to structured JSON. No `temperature`: the model rejects it unless reasoning is off.
 
-**Push-notification payload** (FCM `data`): `{ "event": "MATCH_FOUND", "matchId": "…" }`, with the notification text "You have a new match". Events: `MATCH_FOUND` (a new match, to both people) and `MATCH_ACCEPTED` (both accepted, to both people).
+### Meeting participation (QR code)
+
+The organiser's phone registers each meeting it records, and shows the join link as a QR code. Whoever scans it joins; the organiser adds them to the meeting.
+
+1. **Register** (organiser): `POST /api/v1/meetings` with `{"meetingId": "<personId>:meeting:<id>"}` (the Meeting node's id) returns `{"meetingId", "createdAt", "joinUrl"}`. `joinUrl` is `<PUBLIC_BASE_URL>/join/<meetingId, URL-encoded>`; without `PUBLIC_BASE_URL` it uses the address of the organiser's own request, which is wrong when that was `localhost`. Repeating is fine (200); someone else's meeting id gives 409.
+2. **Scan** (participant): the camera opens `joinUrl` in Safari; `GET /join/:id` needs no token and answers `302 Location: bigbrain://join?meeting=<id>` (`APP_SCHEME`). It touches no data. Safari asks to open the app.
+3. **Join** (participant's app, signed in): `POST /api/v1/meetings/:id/join` with `{"name": "…"}` (optional, shown to the organiser). The participant is the Person their account registered as `personId` (`POST /devices/register`), so register first (409 otherwise). Joining twice keeps the first join. The organiser cannot join their own meeting (409); an unknown meeting is 404.
+4. **Organiser is told**: the first join sends `MEETING_PARTICIPANT_JOINED` (`meetingId` only) to the organiser's devices, and `GET /api/v1/meetings/:id/participants` returns `{"participants": [{"personId", "name", "joinedAt"}]}`. Only the organiser can read it (404 for anyone else).
+5. **Participants are told**: when a sync push by the organiser contains the meeting's node (the app pushes the meeting, its participants and topics after topic extraction), `MEETING_SHARED` (`meetingId` only) goes to every participant's device, once per device (recorded as `SYSTEM_NOTIFIED`). Syncing again or later pushes don't repeat it; a participant who joins later is told after the organiser's next push.
+
+What the participant's app does with `MEETING_SHARED` is not built yet.
+
+**Push-notification payload** (FCM `data`): `{ "event": "MATCH_FOUND", "matchId": "…" }`, with the notification text "You have a new match". Events: `MATCH_FOUND` (a new match, to both people), `MATCH_ACCEPTED` (both accepted, to both people), `MEETING_PARTICIPANT_JOINED` (`meetingId`; someone joined, to the organiser: "Someone joined your meeting") and `MEETING_SHARED` (`meetingId`; the organiser synced a meeting you joined, to each participant: "A meeting you joined is ready").
 
 ## Testing
 

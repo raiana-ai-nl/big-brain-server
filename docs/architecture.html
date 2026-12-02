@@ -376,6 +376,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
           <div class="card"><span class="file">routes/devices.ts</span><h3>Device endpoints</h3><p>Register, list, get, update, push token, deactivate.</p></div>
           <div class="card"><span class="file">routes/sync.ts · brain.ts</span><h3>Sync &amp; status</h3><p>Push, the brain summary, and matches (list, received, decision).</p></div>
           <div class="card"><span class="file">routes/transcriptions.ts</span><h3>Transcription endpoint</h3><p>Accepts raw audio (its own content-type parser and body limit) and returns the text. Stores nothing.</p></div>
+          <div class="card"><span class="file">routes/meetings.ts</span><h3>Meeting participation</h3><p>Register a meeting, join it, list who joined; plus the public <code>/join/{id}</code> QR link that redirects to the app.</p></div>
           <div class="card"><span class="file">routes/topics.ts</span><h3>Topics endpoint</h3><p>Takes a finished meeting's transcript and returns up to 10 ranked topics. Stores nothing.</p></div>
           <div class="card"><span class="file">schemas/*.ts</span><h3>TypeBox schemas</h3><p>One definition gives TypeScript types, runtime validation and the OpenAPI document.</p></div>
         </div>
@@ -388,6 +389,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
           <div class="card"><span class="file">entity-resolution.ts</span><h3>EntityResolver</h3><p>Same id, same node. Pluggable matching rules (none yet) can map a node onto another one: the extension point for future AI matching.</p></div>
           <div class="card"><span class="file">reconciliation.ts</span><h3>Reconciliation</h3><p>Additive apply with a pluggable ConflictPolicy (default: keep existing and record the conflict).</p></div>
           <div class="card"><span class="file">deduplication.ts</span><h3>Exact deduplication</h3><p>Canonical JSON and SHA-256: duplicate relationships in a push, content hashes and owner hashes.</p></div>
+          <div class="card"><span class="file">meetings.ts</span><h3>MeetingService</h3><p>SystemMeeting per registered meeting, who joined, the organiser's join push, and MEETING_SHARED to participants once the organiser synced the meeting.</p></div>
           <div class="card"><span class="file">access-policy.ts</span><h3>AccessPolicy</h3><p>Allow-lists by uid, verified email or verified email domain. Open when nothing is configured.</p></div>
         </div>
       </div>

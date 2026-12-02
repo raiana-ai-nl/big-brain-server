@@ -4,7 +4,9 @@ import { conflict, notFound } from '../errors.js';
 import type { Match, MatchDecision, MatchReceived } from '../schemas/matches.js';
 import type { DatabaseService, Tx } from './database.js';
 import { loadOwnedDevice } from './devices.js';
-import type { NotificationEvent, NotificationService, PushPayload } from './notifications.js';
+import type { NotificationService, PushPayload } from './notifications.js';
+
+type NotificationEvent = 'MATCH_FOUND' | 'MATCH_ACCEPTED';
 
 const ALERTS: Record<NotificationEvent, { title: string; body: string }> = {
   MATCH_FOUND: { title: 'Big Brain', body: 'You have a new match' },

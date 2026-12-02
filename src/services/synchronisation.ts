@@ -8,6 +8,7 @@ import type { DeduplicationService } from './deduplication.js';
 import { linkDevicesToPerson, loadOwnedDevice } from './devices.js';
 import type { EntityResolver } from './entity-resolution.js';
 import type { MatchingService } from './matching.js';
+import type { MeetingService } from './meetings.js';
 import { INTERNAL_PROPERTY_PREFIX, ownerKey, type ReconciliationService } from './reconciliation.js';
 
 const PROPERTY_KEY = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
@@ -70,6 +71,7 @@ export class SynchronisationService {
     private readonly resolver: EntityResolver,
     private readonly reconciler: ReconciliationService,
     private readonly matching: MatchingService,
+    private readonly meetings: MeetingService,
     private readonly config: Pick<AppConfig, 'brainId' | 'sync'>,
     private readonly log: FastifyBaseLogger,
   ) {}
@@ -91,7 +93,7 @@ export class SynchronisationService {
       source: payload.source,
     };
 
-    const { result, newMatches } = await this.db.write('sync.push', async (tx) => {
+    const { result, newMatches, syncedMeetings } = await this.db.write('sync.push', async (tx) => {
       await loadOwnedDevice(tx, identity.uid, payload.deviceId, { requireActive: true });
       await this.assertMember(tx, identity.uid);
 
@@ -117,6 +119,8 @@ export class SynchronisationService {
       await linkDevicesToPerson(tx, identity.uid);
       // Anyone who now shares a Skill with this person becomes a match.
       const newMatches = await this.matching.findAndRecord(tx, identity.uid, now);
+      // Meetings this person organises whose knowledge is now in the brain: their participants get told.
+      const syncedMeetings = await this.meetings.syncedMeetings(tx, identity.uid, payload.nodes.map((n) => n.id));
 
       const graphVersion = outcome.changed ? nextVersion : current.version;
       if (outcome.changed) {
@@ -141,7 +145,7 @@ export class SynchronisationService {
         stats: outcome.stats,
         committedAt: now,
       };
-      return { result: syncResult, newMatches };
+      return { result: syncResult, newMatches, syncedMeetings };
     });
 
     log.info(
@@ -150,6 +154,7 @@ export class SynchronisationService {
     );
 
     for (const matchId of newMatches) this.matching.dispatch(matchId, 'MATCH_FOUND');
+    for (const meetingId of syncedMeetings) this.meetings.notifyParticipants(meetingId);
     return result;
   }
 

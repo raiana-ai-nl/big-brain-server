@@ -13,6 +13,7 @@ import { debugKgRoutes } from './routes/debug-kg.js';
 import { deviceRoutes } from './routes/devices.js';
 import { healthRoutes } from './routes/health.js';
 import { matchRoutes } from './routes/matches.js';
+import { joinLinkRoutes, meetingRoutes } from './routes/meetings.js';
 import { syncRoutes } from './routes/sync.js';
 import { topicRoutes } from './routes/topics.js';
 import { transcriptionRoutes } from './routes/transcriptions.js';
@@ -27,6 +28,7 @@ import { DeviceService } from './services/devices.js';
 import { EntityResolver } from './services/entity-resolution.js';
 import { initFirebase } from './services/firebase.js';
 import { MatchingService } from './services/matching.js';
+import { MeetingService } from './services/meetings.js';
 import { NotificationService, type PushTransport } from './services/notifications.js';
 import { SerialQueue } from './services/queue.js';
 import { AdditiveReconciliationService } from './services/reconciliation.js';
@@ -57,6 +59,7 @@ export interface AppServices {
   sync: SynchronisationService;
   matching: MatchingService;
   notifications: NotificationService;
+  meetings: MeetingService;
   access: AccessPolicy;
   transcriber: Transcriber;
   topics: TopicExtractor;
@@ -178,12 +181,14 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   await devices.ensureBrain();
   const notifications = new NotificationService(db, push, log);
   const matching = new MatchingService(db, notifications, log);
+  const meetings = new MeetingService(db, notifications, config.meetings, config.brainId, log);
   const sync = new SynchronisationService(
     db,
     new ExactDeduplicationService(),
     new EntityResolver(),
     new AdditiveReconciliationService(),
     matching,
+    meetings,
     config,
     log,
   );
@@ -209,6 +214,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   // ---- Routes -------------------------------------------------------------
   await registerSwagger(app, config.apiDocsEnabled);
   await app.register(authPlugin, { verifier, access });
+  await app.register(joinLinkRoutes, { meetings });
   await app.register(healthRoutes, { db, queue, notifications, isShuttingDown: () => shuttingDown });
   if (config.debugKgViewEnabled) {
     log.warn('ENABLE_DEBUG_KG_VIEW is on: the entire knowledge graph is served UNAUTHENTICATED at /debug/kg. Disable it in production.');
@@ -221,12 +227,13 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
       await api.register(syncRoutes, { sync });
       await api.register(brainRoutes, { sync });
       await api.register(matchRoutes, { matching });
+      await api.register(meetingRoutes, { meetings });
       await api.register(transcriptionRoutes, { transcriber, maxAudioBytes: config.transcription.maxAudioBytes });
       await api.register(topicRoutes, { extractor: topics, maxTranscriptChars: config.topics.maxTranscriptChars });
     },
     { prefix: '/api/v1' },
   );
 
-  const services: AppServices = { config, queue, db, devices, sync, matching, notifications, access, transcriber, topics };
+  const services: AppServices = { config, queue, db, devices, sync, matching, notifications, meetings, access, transcriber, topics };
   return Object.assign(app, { services });
 }

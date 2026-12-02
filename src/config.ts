@@ -62,6 +62,15 @@ export interface AppConfig {
     /** Longest accepted transcript in characters (TOPICS_MAX_TRANSCRIPT_CHARS). */
     maxTranscriptChars: number;
   };
+  meetings: {
+    /**
+     * Base URL phones on the LAN reach this server at, e.g. https://192.168.1.100:8443 (PUBLIC_BASE_URL).
+     * Used in the QR code's join link. Unset: the base URL of the organiser's own request.
+     */
+    publicBaseUrl: string | undefined;
+    /** URL scheme of the app the join link redirects to (APP_SCHEME). */
+    appScheme: string;
+  };
   /** Expose Swagger UI at /docs. Defaults to true only in development. */
   apiDocsEnabled: boolean;
   /**
@@ -121,6 +130,21 @@ function list(env: Env, key: string): string[] {
 
 /** OpenAI's per-request limit for audio files. */
 const OPENAI_MAX_AUDIO_BYTES = 25 * 1024 * 1024;
+
+function publicBaseUrl(env: Env): string | undefined {
+  const v = optStr(env, 'PUBLIC_BASE_URL');
+  if (v === undefined) return undefined;
+  if (!/^https?:\/\/[^\s/]+$/.test(v.replace(/\/+$/, ''))) {
+    throw new ConfigError(`PUBLIC_BASE_URL must look like https://192.168.1.100:8443 (no path), got "${v}"`);
+  }
+  return v.replace(/\/+$/, '');
+}
+
+function appScheme(env: Env): string {
+  const v = str(env, 'APP_SCHEME', 'bigbrain');
+  if (!/^[a-z][a-z0-9+.-]*$/.test(v)) throw new ConfigError(`APP_SCHEME must be a URL scheme like "bigbrain", got "${v}"`);
+  return v;
+}
 
 const LOG_LEVELS: readonly LogLevel[] = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'];
 
@@ -187,6 +211,10 @@ export function loadConfig(env: Env = process.env): AppConfig {
     topics: {
       model: str(env, 'OPENAI_TOPICS_MODEL', 'gpt-6-luna'),
       maxTranscriptChars: int(env, 'TOPICS_MAX_TRANSCRIPT_CHARS', 400_000, 1000, 2_000_000),
+    },
+    meetings: {
+      publicBaseUrl: publicBaseUrl(env),
+      appScheme: appScheme(env),
     },
     apiDocsEnabled: bool(env, 'API_DOCS_ENABLED', nodeEnv === 'development'),
     debugKgViewEnabled: bool(env, 'ENABLE_DEBUG_KG_VIEW', false),
