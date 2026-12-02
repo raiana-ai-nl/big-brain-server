@@ -8,6 +8,7 @@ import type { DeduplicationService } from './deduplication.js';
 import { linkDevicesToPerson, loadOwnedDevice } from './devices.js';
 import type { EntityResolver } from './entity-resolution.js';
 import type { MatchCandidate, MatchingService } from './matching.js';
+import type { MeetupService } from './meetups.js';
 import type { MeetingService } from './meetings.js';
 import { INTERNAL_PROPERTY_PREFIX, ownerKey, type ReconciliationService } from './reconciliation.js';
 
@@ -71,6 +72,7 @@ export class SynchronisationService {
     private readonly resolver: EntityResolver,
     private readonly reconciler: ReconciliationService,
     private readonly matching: MatchingService,
+    private readonly meetups: MeetupService,
     private readonly meetings: MeetingService,
     private readonly config: Pick<AppConfig, 'brainId' | 'sync'>,
     private readonly log: FastifyBaseLogger,
@@ -155,6 +157,8 @@ export class SynchronisationService {
     );
 
     for (const matchId of newMatches) this.matching.dispatch(matchId, 'MATCH_FOUND');
+    // The pusher, or people who were waiting for one more, may now fit a meetup group.
+    this.meetups.dispatch();
     for (const meetingId of syncedMeetings) this.meetings.notifyParticipants(meetingId);
     return result;
   }

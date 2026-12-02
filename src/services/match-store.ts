@@ -13,6 +13,8 @@ export const MATCH_EVENTS = [
   'ACCEPTED',
   'DECLINED',
   'MATCH_REVEALED',
+  'MET_REPORTED',
+  'MET_CONFIRMED',
 ] as const;
 export type MatchEventName = (typeof MATCH_EVENTS)[number];
 
@@ -29,6 +31,8 @@ export interface MatchRecord {
   otherUid: string;
   /** Both uids, sorted: the order the match is stored in. */
   uids: [string, string];
+  /** The two confirmed that they met in person. Only possible once both accepted. */
+  met: boolean;
 }
 
 /** One line of the log. `notification` is set for the NOTIFICATION_* events. */
@@ -79,12 +83,31 @@ const SCHEMA = `
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS match_events_match ON match_events (match_id, event);
+  CREATE TABLE IF NOT EXISTS match_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id TEXT NOT NULL,
+    sender_uid TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS match_messages_match ON match_messages (match_id, id);
 `;
+
+/** One chat message between the two people of a match. */
+export interface MatchMessageRow {
+  id: number;
+  senderUid: string;
+  body: string;
+  createdAt: string;
+}
 
 // Columns added after the first version: an existing file gets them on open.
 const ADDED_COLUMNS: Record<string, string> = {
   shared_language_ids: "TEXT NOT NULL DEFAULT '[]'",
   score: 'INTEGER NOT NULL DEFAULT 0',
+  met_at: 'TEXT',
+  met_reported_a: 'TEXT',
+  met_reported_b: 'TEXT',
   shared_interest_ids: "TEXT NOT NULL DEFAULT '[]'",
 };
 
@@ -104,7 +127,8 @@ type Raw = Record<string, string | number | null>;
  * append-only log of what happened (`match_events`).
  */
 export class MatchStore {
-  private readonly db: DatabaseSync;
+  /** The open SQLite file, shared with the meetup store. */
+  readonly db: DatabaseSync;
 
   constructor(readonly dbPath: string) {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -164,6 +188,7 @@ export class MatchStore {
         theirs: (isA ? row.decision_b : row.decision_a) as MatchDecision,
         otherUid: (isA ? row.uid_b : row.uid_a) as string,
         uids: [row.uid_a as string, row.uid_b as string],
+        met: row.met_at !== null,
       };
     });
   }
@@ -172,6 +197,45 @@ export class MatchStore {
   pairOf(matchId: string): { uids: [string, string]; score: number } | undefined {
     const row = this.db.prepare('SELECT uid_a, uid_b, score FROM matches WHERE id = ?').get(matchId) as Raw | undefined;
     return row ? { uids: [row.uid_a as string, row.uid_b as string], score: row.score as number } : undefined;
+  }
+
+  /** Records that the two met in person, once. False when they have not both accepted (or the match is gone). */
+  markMet(matchId: string, now: string): boolean {
+    return this.atomic(() => {
+      const row = this.db.prepare('SELECT accepted_at, met_at FROM matches WHERE id = ?').get(matchId) as Raw | undefined;
+      if (!row || row.accepted_at === null) return false;
+      if (row.met_at !== null) return true;
+      this.db.prepare('UPDATE matches SET met_at = ? WHERE id = ?').run(now, matchId);
+      this.insertEvent({ matchId, event: 'MET_CONFIRMED' }, now);
+      return true;
+    });
+  }
+
+  /**
+   * One of the two says they met. The match counts as met once both said so.
+   * Undefined when they have not both accepted (or the caller is not in the match).
+   */
+  reportMet(uid: string, matchId: string, now: string): { met: boolean } | undefined {
+    return this.atomic(() => {
+      const row = this.db.prepare('SELECT * FROM matches WHERE id = ? AND (uid_a = ? OR uid_b = ?)').get(matchId, uid, uid) as Raw | undefined;
+      if (!row || row.accepted_at === null) return undefined;
+      if (row.met_at !== null) return { met: true };
+      const side = row.uid_a === uid ? 'a' : 'b';
+      if (row[`met_reported_${side}`] === null) {
+        this.db.prepare(`UPDATE matches SET met_reported_${side} = ? WHERE id = ?`).run(now, matchId);
+        this.insertEvent({ matchId, event: 'MET_REPORTED', uid }, now);
+      }
+      if (row[`met_reported_${side === 'a' ? 'b' : 'a'}`] === null) return { met: false };
+      this.db.prepare('UPDATE matches SET met_at = ? WHERE id = ?').run(now, matchId);
+      this.insertEvent({ matchId, event: 'MET_CONFIRMED' }, now);
+      return { met: true };
+    });
+  }
+
+  /** Everyone who has met at least one of their matches in person. */
+  metUids(): Set<string> {
+    const rows = this.db.prepare('SELECT uid_a, uid_b FROM matches WHERE met_at IS NOT NULL').all() as Raw[];
+    return new Set(rows.flatMap((row) => [row.uid_a as string, row.uid_b as string]));
   }
 
   /**
@@ -243,9 +307,26 @@ export class MatchStore {
     }));
   }
 
-  /** Revoke: deletes every match this account is in, with the whole log of those matches. */
+  /** Adds a chat message to a match and returns it with its id. */
+  addMessage(matchId: string, senderUid: string, body: string, now: string): MatchMessageRow {
+    const { lastInsertRowid } = this.db
+      .prepare('INSERT INTO match_messages (match_id, sender_uid, body, created_at) VALUES (?, ?, ?, ?)')
+      .run(matchId, senderUid, body, now);
+    return { id: Number(lastInsertRowid), senderUid, body, createdAt: now };
+  }
+
+  /** The chat of a match, oldest first; with `afterId`, only what came after that message. */
+  messages(matchId: string, afterId = 0): MatchMessageRow[] {
+    const rows = this.db
+      .prepare('SELECT id, sender_uid, body, created_at FROM match_messages WHERE match_id = ? AND id > ? ORDER BY id')
+      .all(matchId, afterId) as Raw[];
+    return rows.map((row) => ({ id: row.id as number, senderUid: row.sender_uid as string, body: row.body as string, createdAt: row.created_at as string }));
+  }
+
+  /** Revoke: deletes every match this account is in, with the whole log and chat of those matches. */
   forget(uid: string): { matches: number; events: number } {
     return this.atomic(() => {
+      this.db.prepare('DELETE FROM match_messages WHERE match_id IN (SELECT id FROM matches WHERE uid_a = :uid OR uid_b = :uid)').run({ uid });
       const events = this.db
         .prepare('DELETE FROM match_events WHERE match_id IN (SELECT id FROM matches WHERE uid_a = :uid OR uid_b = :uid)')
         .run({ uid });
@@ -260,16 +341,20 @@ export class MatchStore {
       .run(event.matchId, event.event, event.uid ?? null, event.deviceId ?? null, event.notification ?? null, event.detail ?? null, now);
   }
 
-  /** All statements of `fn` commit together, or none do. */
   private atomic<T>(fn: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = fn();
-      this.db.exec('COMMIT');
-      return result;
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    return atomic(this.db, fn);
+  }
+}
+
+/** All statements of `fn` commit together, or none do. */
+export function atomic<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
   }
 }

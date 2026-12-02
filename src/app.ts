@@ -13,6 +13,7 @@ import { debugKgRoutes } from './routes/debug-kg.js';
 import { deviceRoutes } from './routes/devices.js';
 import { healthRoutes } from './routes/health.js';
 import { matchRoutes } from './routes/matches.js';
+import { meetupRoutes } from './routes/meetups.js';
 import { joinLinkRoutes, meetingRoutes } from './routes/meetings.js';
 import { syncRoutes } from './routes/sync.js';
 import { topicRoutes } from './routes/topics.js';
@@ -20,6 +21,7 @@ import { transcriptionRoutes } from './routes/transcriptions.js';
 import { ErrorResponse } from './schemas/common.js';
 import { Device } from './schemas/devices.js';
 import { Match } from './schemas/matches.js';
+import { Meetup } from './schemas/meetups.js';
 import { SyncResult } from './schemas/sync.js';
 import { AccessPolicy } from './services/access-policy.js';
 import { DatabaseService } from './services/database.js';
@@ -29,6 +31,9 @@ import { EntityResolver } from './services/entity-resolution.js';
 import { initFirebase } from './services/firebase.js';
 import { MatchStore } from './services/match-store.js';
 import { MatchingService } from './services/matching.js';
+import { MeetupStore } from './services/meetup-store.js';
+import { loadMeetupSchedule, MeetupService, resourceSeeds } from './services/meetups.js';
+import { ResourceStore } from './services/resource-store.js';
 import { MeetingService } from './services/meetings.js';
 import { NotificationService, type PushTransport } from './services/notifications.js';
 import { SerialQueue } from './services/queue.js';
@@ -60,6 +65,9 @@ export interface AppServices {
   sync: SynchronisationService;
   matching: MatchingService;
   matchStore: MatchStore;
+  meetups: MeetupService;
+  meetupStore: MeetupStore;
+  resources: ResourceStore;
   notifications: NotificationService;
   meetings: MeetingService;
   access: AccessPolicy;
@@ -102,6 +110,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   app.addSchema(Device);
   app.addSchema(SyncResult);
   app.addSchema(Match);
+  app.addSchema(Meetup);
 
   app.addHook('onSend', async (request, reply) => {
     reply.header('x-request-id', request.id);
@@ -183,7 +192,14 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   await devices.ensureBrain();
   const notifications = new NotificationService(db, push, log);
   const matchStore = new MatchStore(config.matchDbPath);
-  const matching = new MatchingService(db, matchStore, notifications, log);
+  const meetupStore = new MeetupStore(matchStore.db);
+  const matching = new MatchingService(db, matchStore, meetupStore, notifications, log);
+  const schedule = loadMeetupSchedule(config.meetup.slotsPath);
+  // The venue's meeting rooms live in SQLite, with a status per room and time.
+  const resources = new ResourceStore(matchStore.db);
+  if (schedule) resources.sync(resourceSeeds(schedule), new Date().toISOString());
+  const meetups = new MeetupService(db, meetupStore, matching, resources, notifications, schedule, config.meetup.minSize, log);
+  if (schedule) log.info({ slots: schedule.slots.length, minSize: config.meetup.minSize }, 'Meetups enabled');
   const meetings = new MeetingService(db, notifications, config.meetings, config.brainId, log);
   const sync = new SynchronisationService(
     db,
@@ -191,6 +207,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     new EntityResolver(),
     new AdditiveReconciliationService(),
     matching,
+    meetups,
     meetings,
     config,
     log,
@@ -231,6 +248,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
       await api.register(syncRoutes, { sync });
       await api.register(brainRoutes, { sync });
       await api.register(matchRoutes, { matching });
+      await api.register(meetupRoutes, { meetups });
       await api.register(meetingRoutes, { meetings });
       await api.register(transcriptionRoutes, { transcriber, maxAudioBytes: config.transcription.maxAudioBytes });
       await api.register(topicRoutes, { extractor: topics, maxTranscriptChars: config.topics.maxTranscriptChars });
@@ -238,6 +256,6 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     { prefix: '/api/v1' },
   );
 
-  const services: AppServices = { config, queue, db, devices, sync, matching, matchStore, notifications, meetings, access, transcriber, topics };
+  const services: AppServices = { config, queue, db, devices, sync, matching, matchStore, meetups, meetupStore, resources, notifications, meetings, access, transcriber, topics };
   return Object.assign(app, { services });
 }

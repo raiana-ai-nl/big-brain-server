@@ -1,5 +1,6 @@
 import { Type, type Static } from 'typebox';
 import { Identifier } from './common.js';
+import { SyncNode, SyncRelationship } from './sync.js';
 
 export const MatchDecision = Type.Union([Type.Literal('PENDING'), Type.Literal('ACCEPTED'), Type.Literal('DECLINED')]);
 export type MatchDecision = Static<typeof MatchDecision>;
@@ -31,10 +32,21 @@ export const Match = Type.Object(
     sharedLanguages: Type.Array(Type.String()),
     createdAt: Type.String(),
     person: Type.Union([MatchedPerson, Type.Null()]),
+    /** True once the two confirmed that they met in person; it unlocks GET /matches/:id/graph. */
+    met: Type.Boolean(),
   },
   { $id: 'Match' },
 );
 export type Match = Static<typeof Match>;
+
+/** The other person's whole graph, in the shape phones push: readable only after the two met in person. */
+export const MatchGraph = Type.Object({
+  /** The id of the other person's own Person node among `nodes`. */
+  personId: Type.Union([Type.String(), Type.Null()]),
+  nodes: Type.Array(SyncNode),
+  relationships: Type.Array(SyncRelationship),
+});
+export type MatchGraph = Static<typeof MatchGraph>;
 
 export const MatchList = Type.Object({ matches: Type.Array(Type.Ref('Match')) });
 export const MatchParams = Type.Object({ id: Type.String({ minLength: 1, maxLength: 64 }) });
@@ -45,6 +57,25 @@ export const MatchReceivedBody = Type.Object({ deviceId: Identifier, event: Matc
 export type MatchReceivedBody = Static<typeof MatchReceivedBody>;
 export const MatchReceived = Type.Object({ deviceId: Type.String(), event: MatchEvent, sentAt: Type.String(), receivedAt: Type.String() });
 export type MatchReceived = Static<typeof MatchReceived>;
+
+/** A chat message as its reader sees it: who wrote it is only "me" or "the other person". */
+export const MatchMessage = Type.Object({
+  id: Type.Integer(),
+  mine: Type.Boolean(),
+  text: Type.String(),
+  sentAt: Type.String(),
+});
+export type MatchMessage = Static<typeof MatchMessage>;
+
+export const MatchMessageList = Type.Object({ messages: Type.Array(MatchMessage) });
+/** `after`: the id of the last message the app already has, to fetch only newer ones. */
+export const MatchMessagesQuery = Type.Object({ after: Type.Optional(Type.Integer({ minimum: 0 })) });
+export const MatchMessageBody = Type.Object({ text: Type.String({ minLength: 1, maxLength: 2000, pattern: '\\S' }) }, { additionalProperties: false });
+
+/** `personId`: the other person's id, read from their code. */
+export const MetBody = Type.Object({ personId: Identifier }, { additionalProperties: false });
+/** `matchId` is null when the two have no match both accepted; `met` is true once both reported. */
+export const MetResult = Type.Object({ matchId: Type.Union([Type.String(), Type.Null()]), met: Type.Boolean() });
 
 export const MatchDecisionBody = Type.Object({ accept: Type.Boolean() }, { additionalProperties: false });
 export type MatchDecisionBody = Static<typeof MatchDecisionBody>;

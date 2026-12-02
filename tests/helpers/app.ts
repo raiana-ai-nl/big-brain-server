@@ -13,6 +13,8 @@ export const USERS = {
   alice: { uid: 'uid-alice', email: 'alice@example.com', emailVerified: true, signInProvider: 'password' },
   bob: { uid: 'uid-bob', email: 'bob@example.com', emailVerified: true, signInProvider: 'password' },
   mallory: { uid: 'uid-mallory', email: 'mallory@evil.test', emailVerified: true, signInProvider: 'password' },
+  // Signed in by phone number: the account has no email address.
+  dave: { uid: 'uid-dave', email: undefined, emailVerified: false, signInProvider: 'phone' },
 } satisfies Record<string, VerifiedIdentity>;
 
 /** Fake Firebase verifier: tokens look like JWTs ("a.b.c"); "tok.<name>.sig" maps to USERS[name]. */
@@ -83,7 +85,9 @@ export function tempDir(prefix = 'bigbrain-test-'): string {
 }
 
 export function testConfig(dbPath: string, env: Record<string, string> = {}): AppConfig {
-  return loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'silent', RELATE_DB_PATH: dbPath, API_DOCS_ENABLED: 'false', ...env });
+  // Meetups stay off unless a test points at its own slots file.
+  const noSlots = path.join(path.dirname(dbPath), 'no-slots.json');
+  return loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'silent', RELATE_DB_PATH: dbPath, API_DOCS_ENABLED: 'false', MEETUP_SLOTS_PATH: noSlots, ...env });
 }
 
 export interface TestContext {

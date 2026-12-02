@@ -1,0 +1,222 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { auth, createTestApp, personBatch, registerDevice, tempDir, USERS, type TestContext } from '../helpers/app.js';
+
+type User = keyof typeof USERS;
+
+const token = (n: string) => `fcm-${n}-${'x'.repeat(40)}`;
+const SCHEDULE = {
+  venue: 'Conference Centre, Street 1',
+  timezone: 'Europe/Amsterdam',
+  slots: [
+    { id: 'a1', room: 'Room A', start: '2099-06-01T10:00', end: '2099-06-01T10:30', capacity: 3 },
+    { id: 'b1', room: 'Room B', start: '2099-06-01T11:00', end: '2099-06-01T11:30' },
+  ],
+};
+
+describe('meetups', () => {
+  let ctx: TestContext;
+  afterEach(async () => {
+    await ctx.app.close();
+  });
+
+  /** An app with a slots file; groups form from two people on, unless the test says otherwise. */
+  async function start(options: { schedule?: object | null; minSize?: number } = {}) {
+    const dir = tempDir();
+    const slotsPath = path.join(dir, 'slots.json');
+    if (options.schedule !== null) fs.writeFileSync(slotsPath, JSON.stringify(options.schedule ?? SCHEDULE));
+    ctx = await createTestApp({
+      dbPath: path.join(dir, 'relate'),
+      env: { MEETUP_SLOTS_PATH: slotsPath, MEETUP_MIN_SIZE: String(options.minSize ?? 2) },
+    });
+  }
+
+  /** Registers a phone (with a push token unless told not to) and pushes the person's graph; waits for the background work. */
+  async function join(user: User, skills: string[], options: { batchId?: string; pushToken?: boolean } = {}) {
+    const deviceId = `${user}-phone`;
+    const person = { id: `${user}-id`, name: user, skills };
+    await registerDevice(ctx.app, user, { deviceId, personId: person.id, ...(options.pushToken === false ? {} : { pushToken: token(user) }) });
+    const res = await call(user, 'POST', '/sync/push', personBatch(deviceId, options.batchId ?? 'b1', person));
+    expect(res.statusCode).toBe(200);
+    await ctx.app.services.notifications.drain();
+  }
+
+  const call = (user: User, method: 'GET' | 'POST', url: string, payload?: object) =>
+    ctx.app.inject({ method, url: `/api/v1${url}`, headers: auth(user), ...(payload ? { payload } : {}) });
+  const meetupsOf = async (user: User) => (await call(user, 'GET', '/meetups')).json().meetups;
+  const groups = () => ctx.app.services.meetupStore.groups();
+  const events = () => ctx.app.services.meetupStore.events().map((e) => [e.event, e.uid, e.deviceId, e.detail]);
+  const invites = () => ctx.push.sent.filter((s) => s.payload.event === 'MEETUP_INVITE');
+
+  it('groups people who share a skill into the first slot and pushes each an invite', async () => {
+    await start();
+    await join('alice', ['Neo4j', 'Rust']);
+    expect(groups()).toEqual([]);
+    expect(await meetupsOf('alice')).toEqual([]);
+    expect(invites()).toEqual([]);
+
+    await join('bob', ['Neo4j']);
+    const [group] = groups();
+    expect(group).toMatchObject({ skillId: 'Skill:neo4j', slotId: 'a1', memberUids: ['uid-alice', 'uid-bob'] });
+
+    // One push per person, with only the meetup id and a fixed line of text.
+    expect(invites().map((s) => s.tokens).flat().sort()).toEqual([token('alice'), token('bob')].sort());
+    expect(invites()[0]!.payload).toEqual({
+      event: 'MEETUP_INVITE',
+      data: { meetupId: group!.id },
+      alert: { title: 'Big Brain', body: 'You are invited to a meetup' },
+    });
+    expect(JSON.stringify(invites())).not.toMatch(/Neo4j|Room A|alice-id|bob-id/);
+
+    // The app reads the invite itself: what, where, when, and how many people.
+    expect(await meetupsOf('alice')).toEqual([
+      {
+        id: group!.id,
+        skill: 'Neo4j',
+        room: 'Room A',
+        venue: 'Conference Centre, Street 1',
+        startsAt: '2099-06-01T08:00:00.000Z',
+        endsAt: '2099-06-01T08:30:00.000Z',
+        timezone: 'Europe/Amsterdam',
+        people: 2,
+      },
+    ]);
+    expect((await meetupsOf('bob'))[0].id).toBe(group!.id);
+
+    expect(events()).toEqual([
+      ['GROUP_CREATED', null, null, 'Skill:neo4j'],
+      ['MEMBER_ADDED', 'uid-alice', null, null],
+      ['MEMBER_ADDED', 'uid-bob', null, null],
+      ['INVITE_SENT', 'uid-alice', 'alice-phone', null],
+      ['INVITE_SENT', 'uid-bob', 'bob-phone', null],
+    ]);
+  });
+
+  it('adds a later person to the existing group and invites only them', async () => {
+    await start();
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    ctx.push.sent = [];
+
+    await join('mallory', ['Cobol', 'Neo4j']);
+    expect(groups()).toHaveLength(1);
+    expect(groups()[0]!.memberUids).toEqual(['uid-alice', 'uid-bob', 'uid-mallory']);
+    expect(invites().map((s) => s.tokens).flat()).toEqual([token('mallory')]);
+    // Everyone sees the new head count.
+    expect((await meetupsOf('alice'))[0].people).toBe(3);
+  });
+
+  it('never invites anyone twice, however often they sync', async () => {
+    await start();
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    await join('alice', ['Neo4j', 'Rust'], { batchId: 'b2' });
+    await join('bob', ['Neo4j', 'Rust'], { batchId: 'b2' });
+    expect(groups()).toHaveLength(1);
+    expect(invites().map((s) => s.tokens).flat()).toHaveLength(2);
+  });
+
+  it('waits until enough people share a skill', async () => {
+    await start({ minSize: 3 });
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    expect(groups()).toEqual([]);
+    await join('mallory', ['Neo4j']);
+    expect(groups()[0]!.memberUids).toHaveLength(3);
+    expect(invites().map((s) => s.tokens).flat()).toHaveLength(3);
+  });
+
+  it('logs once when a skill has enough people but no slot is left', async () => {
+    await start({ schedule: { ...SCHEDULE, slots: [{ ...SCHEDULE.slots[0], capacity: 2 }] } });
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    await join('mallory', ['Neo4j']);
+    await join('dave', ['Neo4j']);
+    // The only slot is full and taken: mallory and dave would make a second group, but there is no room.
+    expect(groups()).toHaveLength(1);
+    expect(groups()[0]!.memberUids).toEqual(['uid-alice', 'uid-bob']);
+    expect(await meetupsOf('dave')).toEqual([]);
+    expect(events().filter(([event]) => event === 'NO_SLOT_LEFT')).toEqual([['NO_SLOT_LEFT', null, null, 'Skill:neo4j']]);
+    await join('dave', ['Neo4j'], { batchId: 'b2' });
+    expect(events().filter(([event]) => event === 'NO_SLOT_LEFT')).toHaveLength(1);
+  });
+
+  it('places a person whose phone has no push token and logs the invite as skipped', async () => {
+    await start();
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j'], { pushToken: false });
+    expect(groups()[0]!.memberUids).toEqual(['uid-alice', 'uid-bob']);
+    expect(invites().map((s) => s.tokens).flat()).toEqual([token('alice')]);
+    expect(events()).toContainEqual(['INVITE_SKIPPED', 'uid-bob', 'bob-phone', 'no push token']);
+    // Without a push the invite is still there when the app asks.
+    expect((await meetupsOf('bob'))[0]).toMatchObject({ skill: 'Neo4j', room: 'Room A' });
+  });
+
+  it('keeps the group when the push fails, and logs the reason', async () => {
+    await start();
+    await join('alice', ['Neo4j']);
+    ctx.push.failWith = new Error('FCM unavailable');
+    await join('bob', ['Neo4j']);
+    expect(groups()[0]!.memberUids).toEqual(['uid-alice', 'uid-bob']);
+    expect(events().filter(([event]) => event === 'INVITE_FAILED')).toEqual([
+      ['INVITE_FAILED', 'uid-alice', 'alice-phone', 'FCM unavailable'],
+      ['INVITE_FAILED', 'uid-bob', 'bob-phone', 'FCM unavailable'],
+    ]);
+    expect(await meetupsOf('bob')).toHaveLength(1);
+  });
+
+  it('records that a device confirmed the invite, for that device and that meetup only', async () => {
+    await start();
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    await join('mallory', ['Cobol']);
+    const [{ id }] = await meetupsOf('alice');
+
+    const res = await call('alice', 'POST', `/meetups/${id}/received`, { deviceId: 'alice-phone' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ deviceId: 'alice-phone', sentAt: expect.any(String), receivedAt: expect.any(String) });
+    // Confirming again keeps the first time.
+    const again = await call('alice', 'POST', `/meetups/${id}/received`, { deviceId: 'alice-phone' });
+    expect(again.json().receivedAt).toBe(res.json().receivedAt);
+    expect(events().filter(([event]) => event === 'INVITE_RECEIVED')).toEqual([['INVITE_RECEIVED', 'uid-alice', 'alice-phone', null]]);
+
+    // Somebody else's device, somebody who is not in the meetup, an unknown meetup.
+    expect((await call('alice', 'POST', `/meetups/${id}/received`, { deviceId: 'bob-phone' })).statusCode).toBe(403);
+    expect((await call('mallory', 'POST', `/meetups/${id}/received`, { deviceId: 'mallory-phone' })).statusCode).toBe(404);
+    expect((await call('alice', 'POST', '/meetups/unknown/received', { deviceId: 'alice-phone' })).statusCode).toBe(404);
+  });
+
+  it('does nothing when there is no slots file', async () => {
+    await start({ schedule: null });
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    expect(ctx.app.services.meetups.enabled).toBe(false);
+    expect(groups()).toEqual([]);
+    expect(events()).toEqual([]);
+    expect(invites()).toEqual([]);
+    expect(await meetupsOf('alice')).toEqual([]);
+  });
+
+  it('refuses to start with a slots file that makes no sense', async () => {
+    await start({ schedule: null });
+    const bad = { ...SCHEDULE, slots: [{ id: 'a1', room: 'Room A', start: '2099-06-01T10:30', end: '2099-06-01T10:00' }] };
+    const dir = tempDir();
+    fs.writeFileSync(path.join(dir, 'slots.json'), JSON.stringify(bad));
+    await expect(createTestApp({ dbPath: path.join(dir, 'relate'), env: { MEETUP_SLOTS_PATH: path.join(dir, 'slots.json') } })).rejects.toThrow(
+      /"end" must be after "start"/,
+    );
+  });
+
+  it('on revoke, takes the person out of their group and removes their lines from the log', async () => {
+    await start();
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    const removed = await ctx.app.services.matching.forget(USERS.alice.uid);
+    expect(removed.meetups).toBe(1);
+    expect(groups()[0]!.memberUids).toEqual(['uid-bob']);
+    expect(await meetupsOf('alice')).toEqual([]);
+    expect(events().some(([, uid]) => uid === 'uid-alice')).toBe(false);
+    expect(events().some(([, uid]) => uid === 'uid-bob')).toBe(true);
+  });
+});

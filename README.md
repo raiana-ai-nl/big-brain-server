@@ -39,7 +39,8 @@ People's data lives on their phones. The Big Brain only holds a temporary merged
   - their `SystemUser`, `Device` nodes and `REGISTERED` links, push tokens,
     and the conflicts they raised (`SystemFactConflict.owner`);
   - their matches: the rows in `matches`, the whole log of those matches in
-    `match_events`, and the `MATCHED_WITH` connections of their Person.
+    `match_events`, and the `MATCHED_WITH` connections of their Person, and their place in a meetup group
+    with their lines in `meetup_events`.
     **This part is built** (`MatchingService.forget(uid)`), but nothing calls it
     yet: it waits for the revoke trigger below;
   - their owner hash from `bb_owners` on every knowledge node and relationship,
@@ -183,6 +184,78 @@ the next push by either person records the match.
 A store created before these changes (with `SystemDevice`, `SystemSyncBatch` or
 `k_…` ids) is not migrated: start with an empty store.
 
+### Meetups: groups with a room and a time
+
+After every push the server also places people who share a skill into a **meetup
+group** and pushes each of them an invite. There is no accept step. It is
+separate from the pair matches above and runs in the background, so it never
+slows or fails a sync.
+
+| Rule | Value |
+|---|---|
+| Who is grouped | Accounts whose `Person` has a `Skill`, grouped by one shared skill |
+| Groups per person | One. Once placed, a person is never moved, so nobody gets a cancellation |
+| Smallest group | `MEETUP_MIN_SIZE` people (default 3) |
+| Largest group | The slot's `capacity` (default 8) |
+| Room and time | The next free slot in the slots file, one group per slot |
+| Late arrivals | Join the existing group for one of their skills (the largest), if it has room and has not started |
+| Second group | When a skill's group is full and enough new people share that skill |
+| Met someone already | A person who met one of their matches in person is not placed in a group any more. Someone already in a group stays in it |
+
+How a group is chosen, repeated until nothing changes: a waiting person joins an
+open group for one of their skills; otherwise the skill that the most waiting
+people share gets a new group in the next free slot. Ties go to the lower skill
+id, so the result is the same on every run (`src/services/meetup-planner.ts`).
+
+**Slots file.** Organisers list the rooms and times in `config/meetup-slots.json`
+(`MEETUP_SLOTS_PATH`; copy `config/meetup-slots.example.json`). Times are local
+to `timezone`. Without the file, meetups are off. An invalid file stops the
+server at startup with the reason.
+
+```json
+{
+  "venue": "Conference Centre, Street 1, City",
+  "timezone": "Europe/Amsterdam",
+  "slots": [{ "id": "a1", "room": "Room A", "start": "2026-12-05T10:00", "end": "2026-12-05T10:30", "capacity": 8 }]
+}
+```
+
+**The invite.** Each newly placed person gets a push on every active phone
+with a push token: `{ "event": "MEETUP_INVITE", "meetupId": "…" }` and the text
+"You are invited to a meetup". The push carries no skill, room or time. The app
+then reads the invite from `GET /api/v1/meetups` (skill, room, venue, start and
+end in UTC, the venue's timezone, and how many people are in the group) and
+confirms the push with `POST /api/v1/meetups/:id/received`. Other members are
+counted, never named. A phone that missed the push still gets the invite when it
+calls `GET /meetups`, so the app should call it when it opens.
+
+**Rooms are rows in SQLite.** At startup the slots file is copied into
+`resource_slots`, one row per room and time, and from then on that table is what
+says whether a room is free: `AVAILABLE`, or `OCCUPIED` once a group meetup has
+it (`booking_id` is the group). On restart the table follows the file again: new
+slots are added, free ones are updated or removed, and an occupied one is never
+touched.
+
+```bash
+sqlite3 -header -column /tmp/bb-matches.sqlite "SELECT name, starts_at, status, booking_id FROM resource_slots ORDER BY starts_at, name"
+```
+
+**Tables**, in the same SQLite file as the matches:
+
+| Table | One row per | Columns |
+|---|---|---|
+| `meetup_groups` | group | `id`, `skill_id`, `slot_id` (unique), `room`, `venue`, `starts_at`, `ends_at` (UTC), `capacity`, `created_at` |
+| `meetup_members` | person in a group | `uid` (unique: one group per person), `group_id`, `joined_at` |
+| `meetup_events` | thing that happened (append-only log) | `id`, `group_id`, `event`, `uid`, `device_id`, `detail`, `created_at` |
+
+Events: `GROUP_CREATED` (detail: the skill id), `MEMBER_ADDED`, then per device
+`INVITE_SENT`, `INVITE_FAILED` (detail: the reason), `INVITE_SKIPPED` (`no push
+token`, `device inactive` or `no device`) and `INVITE_RECEIVED`, plus
+`NO_SLOT_LEFT` (once per skill). The log holds account and device ids only.
+
+Not built: cancelling or rescheduling, and retrying a failed push. A revoke takes the person out of their group and removes their log
+lines; the group stays for the others.
+
 ### Synchronisation semantics
 
 1. The token is verified and the access policy applied (401/403).
@@ -203,6 +276,10 @@ A store created before these changes (with `SystemDevice`, `SystemSyncBatch` or
   - **Score.** One point per shared `Skill`, one per shared `Interest` and one per shared `Language` (`SPEAKS`). A shared skill or interest is required: languages raise the score but never make a match on their own, since nearly everyone shares one. `GET /matches` returns `personName` (the other person's name), `score`, `sharedSkills`, `sharedInterests` and `sharedLanguages` from the start, so a person can use them to decide. The `MATCH_FOUND` push carries the score too. The rules and points are the `RULES` table in `src/services/matching.ts`.
   - **Notified once per device.** `MATCH_FOUND` goes to every active device with a push token of both people. A `NOTIFICATION_SENT` row is logged for each device FCM accepted, so the same event is never sent to a device twice; a `NOTIFICATION_FAILED` row is logged for the others, and a `NOTIFICATION_SKIPPED` row for a device that could not be tried (`no push token` or `device inactive`). The phone confirms with `POST /matches/:id/received`, which logs `NOTIFICATION_RECEIVED`.
   - **Mutual accept.** Each person answers with `POST /matches/:id/decision`. A decision is final. A decline is never shown to the other person: to them the match stays pending. When both accepted, the two Person nodes are connected with `MATCHED_WITH` (the only trace of a match in the graph), `MATCH_ACCEPTED` goes to both, and `GET /matches/:id` returns the other person's name, headline, skills and interests.
+  - **Where two people meet is theirs to agree on.** The server gives a one-to-one match no table and no time.
+  - **Chat.** Once both accepted, the two can write to each other: `POST /matches/:id/messages` (`{ "text": "…" }`, up to 2000 characters) and `GET /matches/:id/messages` (oldest first; `?after=<id>` returns only newer ones). Messages are kept in the `match_messages` table (`id`, `match_id`, `sender_uid`, `body`, `created_at`) and returned as `{ id, mine, text, sentAt }`, so a phone never gets an account id. The other person gets a `MATCH_MESSAGE` push with only the match id and the line "New message from your match". Before both accepted the endpoints answer 403; to anyone outside the match, 404. A revoke deletes the chat with the match.
+  - **Met in person.** A match both accepted can be recorded as met by the two phones: after they exchanged their graphs directly (phone to phone, paired by the code one shows on "My code" and the other scans), each sends `POST /met` with the other person's id (or `POST /matches/:id/met` when it knows the match). Each report is logged as `MET_REPORTED`; when both have reported, the match is met (`MET_CONFIRMED`) and `GET /matches` returns `met: true`. The `MET` relationship between the two people reaches the graph through each phone's next sync push.
+  - **Graph exchange.** Once met, each of the two can read the other's whole graph with `GET /matches/:id/graph`: every node and relationship the other person synced (found through `bb_owners`), in the shape phones push, plus the id of their Person node. Before that it answers 403. This is the one case in which knowledge leaves the server.
   - **No timer.** Matching only runs after a push, and a notification that never arrived is not retried. The app should call `GET /matches` when it opens.
 - **Extension points.** `EntityResolutionStrategy`: matching rules that map a node onto a different existing node (none by default; e.g. name variants, vector similarity, LLM proposals with `confidence < 1`), `ConflictPolicy` (confidence scores, multi-source corroboration) and the `DeduplicationService` / `ReconciliationService` interfaces. Optional `confidence` (0–1) on new nodes and relationships is stored as `bb_maxConfidence`.
 - **Out of scope** (as specified): deletions, concurrent edits, conflict resolution and full bidirectional replication. The exceptions are deleting a person's data on revoke and wiping the whole brain, which are planned: see [Data lifecycle](#data-lifecycle-plan).
@@ -349,6 +426,13 @@ Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404
 | PUT | `/api/v1/devices/:id/push-token` | Register/rotate the FCM token (never returned) |
 | DELETE | `/api/v1/devices/:id` | Deactivate (no sync, no pushes; history kept) |
 | POST | `/api/v1/sync/push` | Submit a batch |
+| GET | `/api/v1/meetups` | Your meetup invite: skill, room, venue, time, number of people |
+| POST | `/api/v1/meetups/:id/received` | Confirm that this device received the invite push |
+| GET | `/api/v1/matches/:id/messages` | The chat with your match, once both accepted |
+| POST | `/api/v1/matches/:id/messages` | Send a chat message to your match |
+| POST | `/api/v1/met` | Say that you met a person (`{personId}`); counts on your accepted match with them, if any |
+| POST | `/api/v1/matches/:id/met` | Say that you met your match in person; met once both said so |
+| GET | `/api/v1/matches/:id/graph` | The other person's whole graph, once you two met in person |
 | GET | `/api/v1/matches` | Your matches: the other person's name and the score; headline and skills only when both accepted |
 | GET | `/api/v1/matches/:id` | One match |
 | POST | `/api/v1/matches/:id/received` | Confirm this device received the push (`{deviceId, event}`) |
@@ -462,13 +546,16 @@ The organiser's phone registers each meeting it records, and shows the join link
 pnpm test
 ```
 
-114 tests (Vitest + `fastify.inject`). Firebase is mocked with a fake verifier and a fake FCM transport. Every database test uses a **real temporary Relate store**. Coverage:
+198 tests (Vitest + `fastify.inject`). Firebase is mocked with a fake verifier and a fake FCM transport. Every database test uses a **real temporary Relate store**. Coverage:
 
 - startup and health/readiness; auth with valid, invalid, expired and malformed tokens (401); access policy (403); token-infrastructure outage (503)
 - device registration, ownership enforcement, push-token registration and rotation; `(:Person)-[:REGISTERED]->(:Device)` links, one Person per account, moving links to a new Person id
 - payload validation, re-sent batches changing nothing, graph-version progression, same-id merging across users (never by name), owner hashes on merged nodes and relationships, content hashes kept in step with merges, conflict recording, relationship dedup, no pull endpoint
 - concurrent requests against an instrumented Relate connection (never more than one statement in flight); queue backpressure, error propagation, re-entrancy guard and drain
+- chat: only once both accepted, the same messages in order from each side, only newer ones with `after`, a push to the other person without the text, empty and oversized messages refused, strangers kept out, deleted on revoke
+- met in person: only after both accepted, the other person's graph before and after, strangers kept out, people who met left out of new groups but kept in the one they had, room status following the groups
 - matches: one per pair sharing a skill or an interest (including meeting topics), scored by shared skills, interests and languages, no match on a language alone, no personal data in the push or the log, sent, failed and received logged per device, every step logged in order, the other person hidden until both accept, `MATCHED_WITH` only after both accept and never from a phone, declines never shown, strangers get 404, revoke removing one person's matches only
+- meetups: the grouping rules as a pure planner (minimum size, one group per person, late joiners, full groups, no slot left, started slots, stable result), one invite push per person and never twice, the invite read over the API, skipped, failed and confirmed invites logged per device, invalid slots file, revoke
 - notification dispatch after commit, failure without data loss, inactive and token-less devices skipped, invalid-token removal
 - persistence across restarts (child processes, since Relate allows one writer per process); in-process graceful shutdown
 - the real entry point over native HTTPS with clean SIGTERM shutdown
