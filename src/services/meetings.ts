@@ -3,6 +3,9 @@ import { AppError, conflict, forbidden, notFound } from '../errors.js';
 import type { DatabaseService, Tx } from './database.js';
 import type { NotificationService, PushPayload } from './notifications.js';
 
+const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
 export type MeetingEvent = 'MEETING_PARTICIPANT_JOINED' | 'MEETING_SHARED';
 
 const ALERTS: Record<MeetingEvent, { title: string; body: string }> = {
@@ -23,6 +26,24 @@ export type MeetingParticipant = {
   name: string | null;
   joinedAt: string;
 };
+
+/** A meeting as its organiser pushed it to Big Brain, for the organiser and everyone who joined. */
+export type SharedMeeting = {
+  meetingId: string;
+  title: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  durationMs: number | null;
+  languages: string[];
+  organiser: { personId: string; name: string | null };
+  /** When the caller joined; null for the organiser. */
+  joinedAt: string | null;
+  /** The Interests the meeting DISCUSSED, best ranked first. */
+  topics: SharedTopic[];
+};
+export type SharedTopic = { key: string; name: string; rank: number; frequency: number; depth: number };
+/** A meeting the caller joined whose knowledge the organiser has synced. */
+export type JoinedMeetingRef = { meetingId: string; joinedAt: string };
 
 export interface MeetingLinks {
   /** Base URL phones on the LAN reach this server at (PUBLIC_BASE_URL), or undefined to use the request's own. */
@@ -131,6 +152,73 @@ export class MeetingService {
          ORDER BY joinedAt, personId`,
         { meetingId },
       );
+    });
+  }
+
+  /** Meetings this account joined that are ready to fetch: their organiser has synced them. */
+  async joined(uid: string): Promise<JoinedMeetingRef[]> {
+    return this.db.read('meetings.joined', (tx) =>
+      tx.query<JoinedMeetingRef>(
+        `MATCH (:SystemUser {uid: $uid})-[j:SYSTEM_JOINED]->(sm:SystemMeeting)
+         MATCH (:Knowledge {bb_id: sm.meetingId})
+         RETURN sm.meetingId AS meetingId, j.joinedAt AS joinedAt
+         ORDER BY joinedAt, meetingId`,
+        { uid },
+      ),
+    );
+  }
+
+  /**
+   * The meeting as its organiser synced it: details, organiser and topics (no transcript; that stays
+   * on the organiser's phone). For the organiser and anyone who joined; 404 for anyone else, and
+   * until the organiser has synced it.
+   */
+  async get(uid: string, meetingId: string): Promise<SharedMeeting> {
+    return this.db.read('meetings.get', async (tx) => {
+      const access = await tx.one<{ organiserUid: string; joinedAt: string | null }>(
+        `MATCH (sm:SystemMeeting {meetingId: $meetingId})
+         OPTIONAL MATCH (:SystemUser {uid: $uid})-[j:SYSTEM_JOINED]->(sm)
+         RETURN sm.organiserUid AS organiserUid, j.joinedAt AS joinedAt`,
+        { meetingId, uid },
+      );
+      if (!access || (access.organiserUid !== uid && !access.joinedAt)) throw notFound('Meeting not found');
+      const meeting = await tx.one<{ title: unknown; startedAt: unknown; endedAt: unknown; durationMs: unknown; languages: unknown }>(
+        `MATCH (m:Knowledge {bb_id: $meetingId})
+         RETURN m.title AS title, m.startedAt AS startedAt, m.endedAt AS endedAt, m.durationMs AS durationMs, m.languages AS languages`,
+        { meetingId },
+      );
+      if (!meeting) throw notFound('The organiser has not shared this meeting yet');
+      const organiser = await tx.one<{ personId: string | null; name: unknown }>(
+        `MATCH (u:SystemUser {uid: $organiserUid})
+         OPTIONAL MATCH (p:Knowledge {bb_id: u.personId})
+         RETURN u.personId AS personId, p.name AS name`,
+        { organiserUid: access.organiserUid },
+      );
+      const topics = await tx.query<{ key: unknown; name: unknown; rank: unknown; frequency: unknown; depth: unknown }>(
+        `MATCH (:Knowledge {bb_id: $meetingId})-[d:DISCUSSED]->(i:Interest)
+         RETURN i.key AS key, i.name AS name, d.rank AS rank, d.frequency AS frequency, d.depth AS depth`,
+        { meetingId },
+      );
+      return {
+        meetingId,
+        title: str(meeting.title),
+        startedAt: str(meeting.startedAt),
+        endedAt: str(meeting.endedAt),
+        durationMs: num(meeting.durationMs),
+        languages: Array.isArray(meeting.languages) ? meeting.languages.filter((l): l is string => typeof l === 'string') : [],
+        organiser: { personId: organiser?.personId ?? '', name: str(organiser?.name) },
+        joinedAt: access.joinedAt,
+        topics: topics
+          .filter((t) => typeof t.name === 'string' && t.name)
+          .map((t) => ({
+            key: str(t.key) ?? (t.name as string).toLowerCase(),
+            name: t.name as string,
+            rank: num(t.rank) ?? 99,
+            frequency: num(t.frequency) ?? 1,
+            depth: num(t.depth) ?? 1,
+          }))
+          .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name)),
+      };
     });
   }
 

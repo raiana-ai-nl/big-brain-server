@@ -335,7 +335,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
             <tr><td>MATCH_FOUND</td><td><code>matchId</code>, <code>score</code>. Sent to both people when a new match is found. Shown as "You have a new match (score 3)". Never a name.</td></tr>
             <tr><td>MATCH_ACCEPTED</td><td><code>matchId</code>. Sent to both people when the second one accepts. Shown as "Your match accepted".</td></tr>
             <tr><td>MEETING_PARTICIPANT_JOINED</td><td><code>meetingId</code>. Sent to the organiser when someone joins by QR code; fetch <code>GET /meetings/{id}/participants</code>. Shown as "Someone joined your meeting".</td></tr>
-            <tr><td>MEETING_SHARED</td><td><code>meetingId</code>. Sent once to each participant after the organiser synced the meeting. Shown as "A meeting you joined is ready".</td></tr>
+            <tr><td>MEETING_SHARED</td><td><code>meetingId</code>. Sent once to each participant after the organiser synced the meeting; fetch <code>GET /meetings/{id}</code>. Shown as "A meeting you joined is ready".</td></tr>
           </tbody>
         </table></div>
       </div>
@@ -512,28 +512,5 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     { g: 'Meetings', m: 'GET', p: '/join/{id}', auth: 'public', d: 'The QR code\'s link. Answers 302 to bigbrain://join?meeting={id}, so the phone\'s camera opens Safari, which offers to open the app. Touches no data.', res: '302 Location: bigbrain://join?meeting=ada%3Ameeting%3Amx5y8elf-v8hw27', codes: ['302'] },
     { g: 'Meetings', m: 'POST', p: '/api/v1/meetings/{id}/join', d: 'Join a meeting after scanning its QR code. You join as the Person your account registered (personId at device registration), so register first. name is shown to the organiser. The organiser gets MEETING_PARTICIPANT_JOINED the first time; joining again changes nothing.', req: '{ "name": "Bea" }', res: '{ "meetingId": "ada:meeting:mx5y8elf-v8hw27", "joinedAt": "…" }', codes: ['200', '401', '403', '404', '409 own meeting / no personId'] },
     { g: 'Meetings', m: 'GET', p: '/api/v1/meetings/{id}/participants', d: 'Who joined a meeting you organise. For anyone else the meeting does not exist (404). After the organiser syncs the meeting\'s node, every participant gets MEETING_SHARED once.', res: '{ "participants": [\n    { "personId": "bea", "name": "Bea", "joinedAt": "…" } ] }', codes: ['200', '401', '403', '404'] },
-    { g: 'Topics', m: 'POST', p: '/api/v1/topics/extract', d: 'The subjects of conversation of a finished meeting: at most 10, ranked by gpt-6-luna. depth (1-5) is how substantively a topic was discussed, frequency (1-5) how often it came up; depth weighs more, so small talk mentioned often ranks below an in-depth discussion. Names are always English and singular (\'ontology\', not \'ontologies\'), whatever language was spoken, so topics match across meetings. Call it once, after recording stopped and the whole transcript is in. Nothing is stored and nothing goes into the graph.', req: '{ "transcript": "Goedemorgen allemaal… (up to 400,000 characters)" }', res: '{ "topics": [\n    { "name": "paper recycling", "rank": 1, "frequency": 4, "depth": 5 },\n    { "name": "weather", "rank": 2, "frequency": 5, "depth": 1 } ],\n  "model": "gpt-6-luna" }', codes: ['200', '400', '401', '403', '422 model refused', '502 UPSTREAM_ERROR', '503 AI_UNAVAILABLE'] },
-    { g: 'Brain', m: 'GET', p: '/api/v1/brain/status', d: 'A summary of the shared brain. Needs membership, so register a device first.', res: '{ "brainId": "default", "graphVersion": 7,\n  "lastCommittedAt": "…", "knowledge": { "nodes": 1284, "relationships": 3310 },\n  "members": 2, "activeDevices": 3, "openConflicts": 1 }', codes: ['200', '401', '403'] },
-  ];
-  const idx = document.getElementById('index'), eps = document.getElementById('eps');
-  let grp = '';
-  EPS.forEach((e, i) => {
-    const id = 'ep-' + i;
-    if (e.g !== grp) { grp = e.g; const h = document.createElement('div'); h.className = 'grp'; h.textContent = grp; idx.appendChild(h); }
-    const a = document.createElement('a'); a.href = '#' + id;
-    a.innerHTML = `<span class="m ${e.m}">${e.m}</span><span>${esc(e.p.split('?')[0].replace('/api/v1', ''))}</span>`;
-    a.addEventListener('click', (ev) => { ev.preventDefault(); document.getElementById(id).scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' }); });
-    idx.appendChild(a);
-    const card = document.createElement('article'); card.className = 'ep'; card.id = id;
-    card.innerHTML = `
-      <div class="ep-head"><span class="pill ${e.m}">${e.m}</span><span class="path">${esc(e.p)}</span><span class="auth">${e.auth === 'public' ? 'no auth' : 'Bearer · member'}</span></div>
-      <p>${esc(e.d)}</p>
-      <div class="io">
-        ${e.req ? `<div><span class="lbl">Request body</span><pre>${esc(e.req)}</pre></div>` : ''}
-        <div><span class="lbl">Response</span><pre>${esc(e.res)}</pre></div>
-      </div>
-      <div class="codes">${e.codes.map((c) => `<span class="code ${c.startsWith('2') ? 'ok' : ''}">${esc(c)}</span>`).join('')}</div>`;
-    eps.appendChild(card);
-  });
-})();
-</script>
+    { g: 'Meetings', m: 'GET', p: '/api/v1/meetings/{id}', d: 'A meeting you organised or joined, as the organiser synced it: details, organiser and topics (best ranked first). No transcript. 404 for anyone else, and until the organiser synced the meeting.', res: '{ "meetingId": "ada:meeting:…", "title": "Meeting", "startedAt": "…", "endedAt": "…",\n  "durationMs": 1800000, "languages": ["en"], "organiser": { "personId": "ada", "name": "Ada" },\n  "joinedAt": "…", "topics": [ { "key": "ontology", "name": "ontology", "rank": 1, "frequency": 3, "depth": 4 } ] }', codes: ['200', '401', '404'] },
+    { g: 'Meetings', m: 'GET', p: '/api/v1/meetings/joined', d: 'Meetings you joined that their organiser has synced, so an app that missed MEETING_SHARED can catch up.', res: '{ "meetings": [ { "meetingId": "ada:meeting:…", "joinedAt": "…" } ] }', codes: ['200', '401'] },

@@ -4,11 +4,13 @@ import { identityOf } from '../plugins/auth.js';
 import { authErrors, security } from '../schemas/common.js';
 import {
   JoinedMeeting,
+  JoinedMeetings,
   JoinMeetingBody,
   MeetingParams,
   MeetingParticipants,
   RegisteredMeeting,
   RegisterMeetingBody,
+  SharedMeeting,
 } from '../schemas/meetings.js';
 import type { MeetingService } from '../services/meetings.js';
 
@@ -47,6 +49,33 @@ export const meetingRoutes: FastifyPluginAsyncTypebox<{ meetings: MeetingService
       },
     },
     async (request) => meetings.join(identityOf(request).uid, request.params.id, request.body.name),
+  );
+
+  app.get(
+    '/meetings/joined',
+    {
+      schema: {
+        tags: ['meetings'],
+        summary: 'Meetings you joined that their organiser has shared (synced)',
+        security,
+        response: { 200: JoinedMeetings, ...authErrors },
+      },
+    },
+    async (request) => ({ meetings: await meetings.joined(identityOf(request).uid) }),
+  );
+
+  app.get(
+    '/meetings/:id',
+    {
+      schema: {
+        tags: ['meetings'],
+        summary: 'A meeting you organised or joined: details, organiser and topics (404 until the organiser shared it)',
+        security,
+        params: MeetingParams,
+        response: { 200: SharedMeeting, ...authErrors },
+      },
+    },
+    async (request) => meetings.get(identityOf(request).uid, request.params.id),
   );
 
   app.get(
