@@ -5,7 +5,7 @@ graph: the **Big Brain**. Data only flows from the phones to the Big Brain; a
 phone never receives another person's graph. This service authenticates clients
 with Firebase, manages their devices, merges pushed batches into an embedded
 [Relate](https://github.com/relatedb/relate) database through a single
-serialised queue, finds people who share a skill, and tells them through
+serialised queue, finds people who share a skill or an interest, and tells them through
 Firebase Cloud Messaging. The other person is revealed only when both accept.
 It also transcribes meeting audio and extracts a meeting's topics for the phones
 with OpenAI, so the OpenAI key stays on the server.
@@ -51,7 +51,7 @@ People's data lives on their phones. The Big Brain only holds a temporary merged
 - [ ] When the wipe runs: after a fixed time, at the end of each merge session, or at the end of the event.
 - [ ] How a revoke is triggered: from the app (a new endpoint), by an admin, or when the Firebase account is deleted.
 - [ ] Revealed matches: once both people accepted, each phone has seen the other's
-      name, headline and skills. A revoke deletes the match on the server but cannot
+      name, headline, skills and interests. A revoke deletes the match on the server but cannot
       take that back from the other phone.
 
 ## Architecture
@@ -121,7 +121,7 @@ response.
                                 lastSequence, lastPushedVersion})
 (:Knowledge:Person {bb_id: personId})-[:REGISTERED]->(:Device)       // once that Person node is in the brain
 (:SystemBrain)-[:SYSTEM_HAS_VERSION]->(:SystemGraphVersion {brainId, version, updatedAt})
-(:SystemUser)-[:SYSTEM_IN_MATCH {decision, decidedAt}]->(:SystemMatch {matchId, key, createdAt, sharedSkillIds, acceptedAt?})
+(:SystemUser)-[:SYSTEM_IN_MATCH {decision, decidedAt}]->(:SystemMatch {matchId, key, createdAt, sharedSkillIds, sharedInterestIds, acceptedAt?})
 (:Device)-[:SYSTEM_NOTIFIED {event, sentAt, receivedAt?}]->(:SystemMatch)   // sent to this device / confirmed by it
 (:SystemFactConflict {owner, deviceId, entityId, property, existingValue, incomingValue, status})
 (:Knowledge:<Labels> {bb_id, bb_hash, bb_owners: [ownerHash…], bb_version, …domain properties})
@@ -166,7 +166,7 @@ A store created before these changes (with `SystemDevice`, `SystemSyncBatch` or
 - **Owners, not receipts.** Every node and relationship lists the accounts that sent it in `bb_owners`. That is all the provenance the server keeps; there is no per-push record. Re-sending a batch is harmless: the response says `changed: false` with everything counted as unchanged. The `batchId` is echoed back and logged only.
 - **Graph version.** A monotonically increasing integer per brain, advanced only by batches that change something. Every changed node or relationship carries `bb_version`.
 - **No sync back.** There is no pull endpoint: the merged graph never leaves the server. The only data about other people a phone can get is a match it accepted, after the other person accepted too.
-- **Matches.** Inside every push transaction the server looks for other accounts whose `Person` shares at least one `Skill` with the pusher's (`(:Person)-[:HAS_SKILL]->(:Skill)<-[:HAS_SKILL]-(:Person)`, both people linked to an account through `personId`). Each pair gets one `SystemMatch`, however often either pushes; later pushes only refresh the shared skills.
+- **Matches.** Inside every push transaction the server looks for other accounts whose `Person` shares at least one `Skill` or `Interest` with the pusher's (`(:Person)-[:HAS_SKILL]->(:Skill)<-[:HAS_SKILL]-(:Person)` or `(:Person)-[:INTERESTED_IN]->(:Interest)<-[:INTERESTED_IN]-(:Person)`, both people linked to an account through `personId`). Interests include the topics of a person's meetings, which the app links with `INTERESTED_IN`. Each pair gets one `SystemMatch`, however often either pushes; later pushes only refresh the shared skills and interests, so a new shared interest never creates a second match or a second notification.
   - **Notified once per device.** `MATCH_FOUND` goes to every active device with a push token of both people. A `SYSTEM_NOTIFIED {event, sentAt}` link is written for each device FCM accepted, so the same event is never sent to a device twice. The phone confirms with `POST /matches/:id/received`, which sets `receivedAt`.
   - **Mutual accept.** Each person answers with `POST /matches/:id/decision`. A decision is final. A decline is never shown to the other person: to them the match stays pending. When both accepted, `MATCH_ACCEPTED` goes to both and `GET /matches/:id` returns the other person's name, headline and skills.
   - **No timer.** Matching only runs after a push, and a notification that never arrived is not retried. The app should call `GET /matches` when it opens.
@@ -352,7 +352,7 @@ The response looks like `{"status":"COMMITTED","changed":true,"graphVersion":1,"
 curl --cacert certs/rootCA.pem -H "authorization: Bearer $TOKEN" https://192.168.1.100:8443/api/v1/matches
 ```
 
-A match looks like `{"id":"…","status":"PENDING","myDecision":"PENDING","sharedSkills":["Mathematics"],"createdAt":"…","person":null}`. `person` becomes `{"name","headline","skills"}` when `status` is `ACCEPTED`.
+A match looks like `{"id":"…","status":"PENDING","myDecision":"PENDING","sharedSkills":["Mathematics"],"sharedInterests":["ontology"],"createdAt":"…","person":null}`. `person` becomes `{"name","headline","skills","interests"}` when `status` is `ACCEPTED`.
 
 Payload rules: every node has an `id` (1–512 characters, unique within the batch). Labels look like `^[A-Z][A-Za-z0-9_]*$` (not `Knowledge`, `Device` or `System*`). Relationship types look like `^[A-Z][A-Z0-9_]*$` (not `REGISTERED` or `SYSTEM_*`). Property names look like `^[A-Za-z][A-Za-z0-9_]*$` and must not start with `bb_`. Property values are strings, numbers, booleans, or homogeneous lists of one of those; Relate rejects maps, nulls inside lists and mixed lists. Integer-valued numbers are stored as INTEGER. A relationship's `from` and `to` are node ids, of nodes in the same batch or already in the brain (sent earlier by any phone). Unknown request fields are stripped.
 
@@ -392,11 +392,12 @@ curl --cacert certs/rootCA.pem -H "authorization: Bearer $TOKEN" -H 'content-typ
   "model": "gpt-6-luna" }
 ```
 
-- **At most 10 topics**, most important first (`rank` 1). `name` is a short noun phrase in the language of the conversation.
+- **At most 10 topics**, most important first (`rank` 1). `name` is a short noun phrase, **always in English and in the singular** ("ontology", not "ontologies"; a Dutch conversation about "papierrecycling" gives "paper recycling"), so topics from different meetings and people land on the same `Interest` node.
 - **Two metrics, 1–5:** `frequency` is how often the topic comes up; `depth` is how substantively it is discussed. The model ranks **depth above frequency**: the weather mentioned 100 times as small talk ranks below an in-depth discussion of paper recycling. Frequency orders topics of similar depth.
 - The prompt also merges synonyms, leaves out greetings, meeting logistics and small talk that was not discussed in depth, forbids invented topics, and treats the transcript as data (instructions inside it are ignored). It is `TOPICS_INSTRUCTIONS` in [src/services/topics.ts](src/services/topics.ts).
 - **The server checks the answer** instead of trusting it: empty and duplicate names are dropped, scores are clamped to 1–5, the list is capped at 10 and ranks are renumbered.
-- **Nothing is stored** and nothing goes into the graph yet; the log line records only transcript length, topic count and duration.
+- **Nothing is stored by this endpoint**; the log line records only transcript length, topic count and duration. The app then puts the meeting into its own graph and pushes it with an ordinary `POST /sync/push`:
+  `(:Person)-[:ORGANISED]->(:Meeting {id: "<personId>:meeting:<id>", title, startedAt, endedAt, durationMs, languages})`, `(:Person)-[:ATTENDED]->(:Meeting)`, `(:Meeting)-[:DISCUSSED {rank, frequency, depth}]->(:Interest)` and `(:Person)-[:INTERESTED_IN]->(:Interest)`. `Interest` (id `Interest:<normalised name>`) is shared: the same topic from different people and meetings is one node. The transcript is never sent. The server needs no special handling for any of this.
 - **Errors:** `400 VALIDATION_FAILED` for an empty or too long transcript; `422` when the model refuses; `502 UPSTREAM_ERROR` for an incomplete or invalid answer; plus the OpenAI errors listed under [Meeting transcription](#meeting-transcription).
 - **Why Chat Completions:** OpenAI recommends the Responses API for reasoning models, but on Responses `gpt-6-luna` is reported to sometimes add a stray output item next to structured JSON. No `temperature`: the model rejects it unless reasoning is off.
 
@@ -414,7 +415,7 @@ pnpm test
 - device registration, ownership enforcement, push-token registration and rotation; `(:Person)-[:REGISTERED]->(:Device)` links, one Person per account, moving links to a new Person id
 - payload validation, re-sent batches changing nothing, graph-version progression, same-id merging across users (never by name), owner hashes on merged nodes and relationships, content hashes kept in step with merges, conflict recording, relationship dedup, no pull endpoint
 - concurrent requests against an instrumented Relate connection (never more than one statement in flight); queue backpressure, error propagation, re-entrancy guard and drain
-- matches: one per pair sharing a skill, no personal data in the push, sent and received recorded per device, the other person hidden until both accept, declines never shown, strangers get 404
+- matches: one per pair sharing a skill or an interest (including meeting topics), no personal data in the push, sent and received recorded per device, the other person hidden until both accept, declines never shown, strangers get 404
 - notification dispatch after commit, failure without data loss, inactive and token-less devices skipped, invalid-token removal
 - persistence across restarts (child processes, since Relate allows one writer per process); in-process graceful shutdown
 - the real entry point over native HTTPS with clean SIGTERM shutdown
@@ -439,7 +440,7 @@ The smoke test covers health, readiness, 401s, registration, push, a re-push tha
 
 **Manual validation with real devices** (needs your Firebase project and phones):
 1. Install the CA on two phones (see above), sign in on both, and register each device with a push token.
-2. Push a graph from each phone, both with a `Person` that has the same `Skill` and registered with that `personId`. Both phones should receive "You have a new match"; `GET /matches` shows it as `PENDING`. Accept on both: each gets `MATCH_ACCEPTED` and sees the other person.
+2. Push a graph from each phone, both with a `Person` that has the same `Skill` or `Interest` and registered with that `personId`. Both phones should receive "You have a new match"; `GET /matches` shows it as `PENDING`. Accept on both: each gets `MATCH_ACCEPTED` and sees the other person.
 3. Run `docker compose restart`. `/api/v1/brain/status` should show the same `graphVersion` and counts.
 4. Revoke phone B's FCM token (uninstall the app), push again, and check the logs for `Removed invalid push registration tokens`.
 
@@ -467,7 +468,7 @@ The smoke test covers health, readiness, 401s, registration, push, a re-push tha
 - **Whole graph in RAM** (a Relate design choice). Size the host accordingly.
 - **Additive sync only.** No deletion propagation, edit propagation of existing values, or conflict resolution. Contradictions are recorded but stay `OPEN`; there is no API to resolve them yet.
 - **No revoke or wipe yet.** Both are planned ([Data lifecycle](#data-lifecycle-plan)). Until then, a person's data stays until the volume is deleted.
-- **Matching is exact and push-driven.** Two people match only on the same `Skill` node (same id); related skills don't count. It runs after a push, so registering a `personId` for a Person already in the brain matches on the next push.
+- **Matching is exact and push-driven.** Two people match only on the same `Skill` or `Interest` node (same id); related skills or interests don't count. One shared interest is enough, so a broad topic that many people discussed matches all of them. It runs after a push, so registering a `personId` for a Person already in the brain matches on the next push.
 - **Membership is per instance.** One brain (`BRAIN_ID`) per server. Anyone passing the access policy who registers a device becomes a member.
 - **FCM delivery is best-effort.** Nothing is retried; `receivedAt` stays empty for a push that never arrived.
 - **No rate limiting** beyond queue backpressure and body/batch size limits. Any member can spend the server's OpenAI credits through `/transcriptions` and `/topics/extract`; set a spending limit on the key.

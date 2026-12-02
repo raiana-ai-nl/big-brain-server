@@ -123,9 +123,11 @@ describe('OpenAITopicExtractor', () => {
     });
   });
 
-  it('tells the model that depth outweighs frequency and caps the list at 10', () => {
+  it('tells the model that depth outweighs frequency, caps the list at 10, and wants English singular names', () => {
     expect(TOPICS_INSTRUCTIONS).toContain('Depth weighs more than frequency');
     expect(TOPICS_INSTRUCTIONS).toContain('at most 10 topics');
+    expect(TOPICS_INSTRUCTIONS).toContain('Always in English, even when the conversation is in another language');
+    expect(TOPICS_INSTRUCTIONS).toContain('Always in the singular: "ontology", not "ontologies"');
   });
 
   it('reports a refusal as 422 and a truncated answer as 502', async () => {

@@ -340,7 +340,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
       <div class="stage"><span class="k">resolution</span><h3>Entity resolver</h3><p>A node's id from the phone is its Big Brain id: the same id from any phone is one node.</p></div>
       <div class="stage"><span class="k">reconciliation</span><h3>Additive apply</h3><p>Create new nodes and relationships, add missing properties, record conflicts as <code>SystemFactConflict</code>. A node whose content hash matches the stored one is skipped.</p></div>
       <div class="stage"><span class="k">ownership</span><h3>Owners &amp; hashes</h3><p>Every node and relationship in the push gains this account's owner hash in <code>bb_owners</code>; changed nodes get a new <code>bb_hash</code>.</p></div>
-      <div class="stage"><span class="k">matching</span><h3>Find matches</h3><p>Other accounts whose Person shares a Skill with the pusher's get one <code>SystemMatch</code> per pair.</p></div>
+      <div class="stage"><span class="k">matching</span><h3>Find matches</h3><p>Other accounts whose Person shares a Skill or an Interest (meeting topics included) with the pusher's get one <code>SystemMatch</code> per pair.</p></div>
       <div class="stage"><span class="k">versioning</span><h3>Version bump</h3><p>If anything changed, the graph version goes up by exactly one. Re-sending a push changes nothing.</p></div>
       <div class="stage"><span class="k">after commit</span><h3>Notify matches</h3><p>For each new match, <code>MATCH_FOUND</code> goes to both people's devices via FCM, outside the transaction.</p></div>
     </div>

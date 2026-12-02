@@ -9,6 +9,7 @@ export const MatchedPerson = Type.Object({
   name: Type.Union([Type.String(), Type.Null()]),
   headline: Type.Union([Type.String(), Type.Null()]),
   skills: Type.Array(Type.String()),
+  interests: Type.Array(Type.String()),
 });
 
 /**
@@ -21,6 +22,8 @@ export const Match = Type.Object(
     status: MatchDecision,
     myDecision: MatchDecision,
     sharedSkills: Type.Array(Type.String()),
+    /** Interests both people have, including topics of their meetings. */
+    sharedInterests: Type.Array(Type.String()),
     createdAt: Type.String(),
     person: Type.Union([MatchedPerson, Type.Null()]),
   },

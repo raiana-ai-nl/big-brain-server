@@ -166,7 +166,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <header class="hero">
     <span class="eyebrow">BigBrainServer · client API v1</span>
     <h1>Talking to the Big Brain</h1>
-    <p>How the iOS and Android apps sign in, register themselves, push the graph they built, and learn about people who share a skill. Data only flows from the phone to the Big Brain; another person is revealed only when both accept a match. Everything below matches the server's route schemas; the full OpenAPI document is served at <code>/docs</code> when API docs are on.</p>
+    <p>How the iOS and Android apps sign in, register themselves, push the graph they built, and learn about people who share a skill or an interest. Data only flows from the phone to the Big Brain; another person is revealed only when both accept a match. Everything below matches the server's route schemas; the full OpenAPI document is served at <code>/docs</code> when API docs are on.</p>
     <div class="basics">
       <div class="basic"><span class="k">Base URL</span><code>https://&lt;LAN-IP&gt;:8443/api/v1</code></div>
       <div class="basic"><span class="k">Auth</span><code>Authorization: Bearer &lt;Firebase ID token&gt;</code></div>
@@ -237,14 +237,14 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <!-- Matches -->
   <section id="matches">
     <span class="eyebrow">Finding people</span>
-    <h2>Matches: shared skills, mutual accept</h2>
-    <p class="lead">Right after every push, the server looks for other people whose <code>Person</code> shares at least one <code>Skill</code> with yours. Each pair gets one match. Nothing about the other person is shown until both of you accept.</p>
+    <h2>Matches: shared skills and interests, mutual accept</h2>
+    <p class="lead">Right after every push, the server looks for other people whose <code>Person</code> shares at least one <code>Skill</code> or <code>Interest</code> with yours (<code>HAS_SKILL</code> / <code>INTERESTED_IN</code>; meeting topics are interests too). Each pair gets one match; a newly shared interest updates it rather than starting a second one. Nothing about the other person is shown until both of you accept.</p>
     <div class="two">
       <ul class="rules">
         <li><span><b>1. Found.</b> Both people's devices get a <code>MATCH_FOUND</code> push with only a <code>matchId</code>. The server records that it was sent to each device.</span></li>
         <li><span><b>2. Received.</b> The app confirms with <code>POST /matches/{id}/received</code> and its <code>deviceId</code>. The server records when.</span></li>
         <li><span><b>3. Decide.</b> Each person calls <code>POST /matches/{id}/decision</code> with <code>{"accept": true}</code> or <code>false</code>. A decision is final.</span></li>
-        <li><span><b>4. Revealed.</b> When both accepted, both get <code>MATCH_ACCEPTED</code>, and <code>GET /matches/{id}</code> includes the other person's name, headline and skills.</span></li>
+        <li><span><b>4. Revealed.</b> When both accepted, both get <code>MATCH_ACCEPTED</code>, and <code>GET /matches/{id}</code> includes the other person's name, headline, skills and interests.</span></li>
         <li class="no"><span><b>A decline is never shown</b> to the other person. For them the match just stays pending.</span></li>
         <li><span><b>No timer.</b> Matching runs after a push and a lost notification is not re-sent, so call <code>GET /matches</code> whenever the app opens.</span></li>
       </ul>
@@ -254,6 +254,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <span class="k">"status"</span>: <span class="s">"PENDING"</span>,
   <span class="k">"myDecision"</span>: <span class="s">"ACCEPTED"</span>,
   <span class="k">"sharedSkills"</span>: [<span class="s">"Neo4j"</span>],
+  <span class="k">"sharedInterests"</span>: [<span class="s">"ontology"</span>],
   <span class="k">"createdAt"</span>: <span class="s">"2026-11-30T15:40:00.000Z"</span>,
   <span class="k">"person"</span>: <span class="n">null</span>
 }
@@ -264,7 +265,8 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <span class="k">"person"</span>: {
     <span class="k">"name"</span>: <span class="s">"Ada Lovelace"</span>,
     <span class="k">"headline"</span>: <span class="s">"Mathematician"</span>,
-    <span class="k">"skills"</span>: [<span class="s">"Mathematics"</span>, <span class="s">"Neo4j"</span>]
+    <span class="k">"skills"</span>: [<span class="s">"Mathematics"</span>, <span class="s">"Neo4j"</span>],
+    <span class="k">"interests"</span>: [<span class="s">"ontology"</span>, <span class="s">"paper recycling"</span>]
   }, …
 }</pre>
     </div>
@@ -418,7 +420,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     'The batch is committed in one transaction. The response holds the new graph version and how many nodes were created, merged or unchanged.',
     'The push made a new match: Big Brain tells both people\u2019s devices. The message holds only a match id.',
     'Phone B asks for its matches.',
-    'Phone B sees the shared skills. The other person stays hidden until both accept.',
+    'Phone B sees the shared skills and interests. The other person stays hidden until both accept.',
   ];
   const groups = [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9], [10]];
   let si = msgs.length - 1, st = null, sPlaying = !reduce;
@@ -495,12 +497,12 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     "relationshipsUnchanged": 0,
     "relationshipsDeduplicatedInBatch": 0, "conflicts": 0 },
   "committedAt": "2026-11-29T09:12:00.412Z" }`, codes: ['200', '400', '401', '403', '413', '503'] },
-    { g: 'Matches', m: 'GET', p: '/api/v1/matches', d: 'Your matches: people whose Person shares a Skill with yours. person stays null until both accepted.', res: '{ "matches": [ Match, … ] }', codes: ['200', '401', '403'] },
-    { g: 'Matches', m: 'GET', p: '/api/v1/matches/{id}', d: 'One match. Includes the other person (name, headline, skills) only when both accepted. 404 if you are not in it.', res: '{ "id": "6f0c…", "status": "PENDING", "myDecision": "PENDING",\n  "sharedSkills": ["Neo4j"], "createdAt": "…", "person": null }', codes: ['200', '401', '403', '404'] },
+    { g: 'Matches', m: 'GET', p: '/api/v1/matches', d: 'Your matches: people whose Person shares a Skill or an Interest with yours. person stays null until both accepted.', res: '{ "matches": [ Match, … ] }', codes: ['200', '401', '403'] },
+    { g: 'Matches', m: 'GET', p: '/api/v1/matches/{id}', d: 'One match. Includes the other person (name, headline, skills, interests) only when both accepted. 404 if you are not in it.', res: '{ "id": "6f0c…", "status": "PENDING", "myDecision": "PENDING",\n  "sharedSkills": ["Neo4j"], "sharedInterests": ["ontology"],\n  "createdAt": "…", "person": null }', codes: ['200', '401', '403', '404'] },
     { g: 'Matches', m: 'POST', p: '/api/v1/matches/{id}/received', d: 'Confirm that this device received the push for a match. Safe to repeat; the first time is kept. 404 if that event was never sent to this device.', req: '{ "deviceId": "iphone-7f3a", "event": "MATCH_FOUND" }', res: '{ "deviceId": "iphone-7f3a", "event": "MATCH_FOUND",\n  "sentAt": "…", "receivedAt": "…" }', codes: ['200', '400', '403', '404'] },
     { g: 'Matches', m: 'POST', p: '/api/v1/matches/{id}/decision', d: 'Accept or decline. Final: repeating the same answer is fine, changing it gives 409. When the second person accepts, both get MATCH_ACCEPTED.', req: '{ "accept": true }', res: 'Match', codes: ['200', '400', '404', '409 already decided'] },
     { g: 'Transcription', m: 'POST', p: '/api/v1/transcriptions?prompt=…', d: 'Turn one audio file (a meeting chunk of about 30 s) into text with OpenAI gpt-transcribe. Send the file itself as the request body with its Content-Type: audio/mp4 (m4a), audio/mpeg, audio/wav, audio/webm, audio/ogg or audio/flac, up to 25 MB. The optional prompt (up to 2000 characters, URL-encoded) gives context, such as the end of the previous chunk. The OpenAI key stays on the server, and nothing is stored: not the audio, not the text.', req: 'Content-Type: audio/mp4\n\n<the m4a file\'s bytes>', res: '{ "text": "Goedemorgen allemaal, zullen we beginnen?",\n  "languages": ["nl"], "model": "gpt-transcribe" }', codes: ['200', '400 empty or unreadable audio', '401', '403', '413', '415 not audio', '502 UPSTREAM_ERROR', '503 AI_UNAVAILABLE'] },
-    { g: 'Topics', m: 'POST', p: '/api/v1/topics/extract', d: 'The subjects of conversation of a finished meeting: at most 10, ranked by gpt-6-luna. depth (1-5) is how substantively a topic was discussed, frequency (1-5) how often it came up; depth weighs more, so small talk mentioned often ranks below an in-depth discussion. Call it once, after recording stopped and the whole transcript is in. Nothing is stored and nothing goes into the graph.', req: '{ "transcript": "Goedemorgen allemaal… (up to 400,000 characters)" }', res: '{ "topics": [\n    { "name": "paper recycling", "rank": 1, "frequency": 4, "depth": 5 },\n    { "name": "weather", "rank": 2, "frequency": 5, "depth": 1 } ],\n  "model": "gpt-6-luna" }', codes: ['200', '400', '401', '403', '422 model refused', '502 UPSTREAM_ERROR', '503 AI_UNAVAILABLE'] },
+    { g: 'Topics', m: 'POST', p: '/api/v1/topics/extract', d: 'The subjects of conversation of a finished meeting: at most 10, ranked by gpt-6-luna. depth (1-5) is how substantively a topic was discussed, frequency (1-5) how often it came up; depth weighs more, so small talk mentioned often ranks below an in-depth discussion. Names are always English and singular (\'ontology\', not \'ontologies\'), whatever language was spoken, so topics match across meetings. Call it once, after recording stopped and the whole transcript is in. Nothing is stored and nothing goes into the graph.', req: '{ "transcript": "Goedemorgen allemaal… (up to 400,000 characters)" }', res: '{ "topics": [\n    { "name": "paper recycling", "rank": 1, "frequency": 4, "depth": 5 },\n    { "name": "weather", "rank": 2, "frequency": 5, "depth": 1 } ],\n  "model": "gpt-6-luna" }', codes: ['200', '400', '401', '403', '422 model refused', '502 UPSTREAM_ERROR', '503 AI_UNAVAILABLE'] },
     { g: 'Brain', m: 'GET', p: '/api/v1/brain/status', d: 'A summary of the shared brain. Needs membership, so register a device first.', res: '{ "brainId": "default", "graphVersion": 7,\n  "lastCommittedAt": "…", "knowledge": { "nodes": 1284, "relationships": 3310 },\n  "members": 2, "activeDevices": 3, "openConflicts": 1 }', codes: ['200', '401', '403'] },
   ];
   const idx = document.getElementById('index'), eps = document.getElementById('eps');

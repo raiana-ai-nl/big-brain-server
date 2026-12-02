@@ -45,7 +45,7 @@ describe('matches', () => {
 
     await join('bob', BOB, { pushToken: token('bob') });
     const [mine] = await matchesOf('alice');
-    expect(mine).toMatchObject({ status: 'PENDING', myDecision: 'PENDING', sharedSkills: ['Neo4j'], person: null });
+    expect(mine).toMatchObject({ status: 'PENDING', myDecision: 'PENDING', sharedSkills: ['Neo4j'], sharedInterests: [], person: null });
     expect((await matchesOf('bob'))[0].id).toBe(mine.id);
 
     expect(ctx.push.sent).toHaveLength(1);
@@ -124,6 +124,7 @@ describe('matches', () => {
       name: 'Bob',
       headline: "Bob's headline",
       skills: ['Figma', 'Neo4j'],
+      interests: [],
     });
 
     // Accepting again is harmless and sends nothing more.

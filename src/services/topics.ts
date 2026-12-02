@@ -4,7 +4,7 @@ import type { OpenAIClient } from './openai.js';
 export const MAX_TOPICS = 10;
 
 export interface Topic {
-  /** Short noun phrase, e.g. "paper recycling", in the conversation's language. */
+  /** Short noun phrase in English and in the singular, e.g. "paper recycling", so topics from different meetings match. */
   name: string;
   /** 1 = most important. Depth of discussion outweighs frequency. */
   rank: number;
@@ -28,7 +28,10 @@ export interface TopicExtractor {
 export const TOPICS_INSTRUCTIONS = `You analyse the transcript of a meeting and list the subjects of conversation: what the participants actually talked about. The list is used to connect people who share interests.
 
 Return at most ${MAX_TOPICS} topics, fewer if the conversation covers fewer. For each topic give:
-- name: a short, specific noun phrase of 1 to 4 words, the way someone would list an interest ("paper recycling", "graph databases", "marathon training"), never a sentence. Write it in the language of the conversation.
+- name: a short, specific noun phrase of 1 to 4 words, the way someone would list an interest ("paper recycling", "graph database", "marathon training"), never a sentence.
+  - Always in English, even when the conversation is in another language: translate the topic ("papierrecycling" becomes "paper recycling").
+  - Always in the singular: "ontology", not "ontologies"; "graph database", not "graph databases". Keep words that are only used in the plural or as a mass noun as they are ("logistics", "data").
+  - Keep proper names and product names as they are written ("Neo4j", "Amsterdam").
 - frequency (1-5): how often the topic comes up. 1 = mentioned once in passing, 3 = comes up several times, 5 = keeps coming back throughout the conversation.
 - depth (1-5): how substantively it is discussed. 1 = only mentioned, small talk; 3 = a few exchanges with some detail, opinions or questions; 5 = an extended discussion with arguments, details, experiences, plans or decisions.
 
@@ -57,7 +60,7 @@ const RESPONSE_FORMAT = {
           items: {
             type: 'object',
             properties: {
-              name: { type: 'string', description: 'Short noun phrase, 1-4 words.' },
+              name: { type: 'string', description: 'Short noun phrase of 1-4 words, in English and in the singular.' },
               frequency: { type: 'integer', minimum: 1, maximum: 5, description: '1-5: how often the topic comes up.' },
               depth: { type: 'integer', minimum: 1, maximum: 5, description: '1-5: how substantively it is discussed.' },
             },

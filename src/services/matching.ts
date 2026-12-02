@@ -16,13 +16,14 @@ type MatchRow = {
   id: string;
   createdAt: string;
   skillIds: string[];
+  interestIds: string[] | null;
   mine: MatchDecision;
   theirs: MatchDecision;
   otherPersonId: string | null;
 };
 
 /**
- * Finds people who share a Skill, and runs the match between them: who was
+ * Finds people who share a Skill or an Interest, and runs the match between them: who was
  * notified on which device, who confirmed receipt, who accepted. The other
  * person's data is returned only when both accepted.
  */
@@ -34,32 +35,37 @@ export class MatchingService {
   ) {}
 
   /**
-   * Inside the push transaction: match this account with every other account
-   * whose Person shares a Skill. One match per pair; returns the new match ids.
+   * Inside the push transaction: match this account with every other account whose Person shares a
+   * Skill ((:Person)-[:HAS_SKILL]->(:Skill)) or an Interest ((:Person)-[:INTERESTED_IN]->(:Interest),
+   * which includes topics of their meetings). One match per pair; later pushes refresh what is shared.
+   * Returns the new match ids.
    */
   async findAndRecord(tx: Tx, uid: string, now: string): Promise<string[]> {
-    const found = await tx.query<{ uid: string; skills: string[] }>(
+    const found = await tx.query<{ uid: string; skills: string[]; interests: string[] }>(
       `MATCH (me:SystemUser {uid: $uid})
-       MATCH (p:Knowledge {bb_id: me.personId})-[:HAS_SKILL]->(s:Skill)<-[:HAS_SKILL]-(q:Knowledge)
+       MATCH (p:Knowledge {bb_id: me.personId})-[r:HAS_SKILL|INTERESTED_IN]->(x:Knowledge)<-[r2:HAS_SKILL|INTERESTED_IN]-(q:Knowledge)
+       WHERE type(r) = type(r2) AND ((type(r) = 'HAS_SKILL' AND x:Skill) OR (type(r) = 'INTERESTED_IN' AND x:Interest))
        MATCH (other:SystemUser {personId: q.bb_id}) WHERE other.uid <> $uid
-       RETURN other.uid AS uid, collect(DISTINCT s.bb_id) AS skills`,
+       RETURN other.uid AS uid,
+              collect(DISTINCT CASE WHEN type(r) = 'HAS_SKILL' THEN x.bb_id END) AS skills,
+              collect(DISTINCT CASE WHEN type(r) = 'INTERESTED_IN' THEN x.bb_id END) AS interests`,
       { uid },
     );
     const created: string[] = [];
-    for (const { uid: otherUid, skills } of found) {
+    for (const { uid: otherUid, skills, interests } of found) {
       const key = [uid, otherUid].sort().join('|');
-      const existing = await tx.one('MATCH (m:SystemMatch {key: $key}) SET m.sharedSkillIds = $skills RETURN m.matchId AS id', {
-        key,
-        skills,
-      });
+      const existing = await tx.one(
+        'MATCH (m:SystemMatch {key: $key}) SET m.sharedSkillIds = $skills, m.sharedInterestIds = $interests RETURN m.matchId AS id',
+        { key, skills, interests },
+      );
       if (existing) continue;
       const matchId = randomUUID();
       await tx.query(
         `MATCH (a:SystemUser {uid: $uid}), (b:SystemUser {uid: $otherUid})
-         CREATE (m:SystemMatch {matchId: $matchId, key: $key, createdAt: $now, sharedSkillIds: $skills})
+         CREATE (m:SystemMatch {matchId: $matchId, key: $key, createdAt: $now, sharedSkillIds: $skills, sharedInterestIds: $interests})
          CREATE (a)-[:SYSTEM_IN_MATCH {decision: 'PENDING'}]->(m)
          CREATE (b)-[:SYSTEM_IN_MATCH {decision: 'PENDING'}]->(m)`,
-        { uid, otherUid, matchId, key, now, skills },
+        { uid, otherUid, matchId, key, now, skills, interests },
       );
       created.push(matchId);
     }
@@ -159,7 +165,7 @@ export class MatchingService {
     return tx.query<MatchRow>(
       `MATCH (:SystemUser {uid: $uid})-[mine:SYSTEM_IN_MATCH]->(m:SystemMatch)<-[theirs:SYSTEM_IN_MATCH]-(other:SystemUser)
        WHERE other.uid <> $uid AND ($matchId IS NULL OR m.matchId = $matchId)
-       RETURN m.matchId AS id, m.createdAt AS createdAt, m.sharedSkillIds AS skillIds,
+       RETURN m.matchId AS id, m.createdAt AS createdAt, m.sharedSkillIds AS skillIds, m.sharedInterestIds AS interestIds,
               mine.decision AS mine, theirs.decision AS theirs, other.personId AS otherPersonId
        ORDER BY m.createdAt, m.matchId`,
       { uid, matchId: matchId ?? null },
@@ -174,29 +180,38 @@ export class MatchingService {
   }
 
   private async view(tx: Tx, row: MatchRow): Promise<Match> {
-    const skills = await tx.query<{ name: string | null }>(
-      'UNWIND $ids AS id MATCH (s:Knowledge {bb_id: id}) RETURN s.name AS name ORDER BY name',
-      { ids: row.skillIds ?? [] },
-    );
+    const names = async (ids: string[] | null) =>
+      (
+        await tx.query<{ name: string | null }>('UNWIND $ids AS id MATCH (s:Knowledge {bb_id: id}) RETURN s.name AS name ORDER BY name', {
+          ids: ids ?? [],
+        })
+      )
+        .map((s) => s.name)
+        .filter((n): n is string => typeof n === 'string');
+    const [sharedSkills, sharedInterests] = [await names(row.skillIds), await names(row.interestIds)];
     const accepted = row.mine === 'ACCEPTED' && row.theirs === 'ACCEPTED';
     // The other person's decline is never shown: it looks like a pending match.
     const status: MatchDecision = row.mine === 'DECLINED' ? 'DECLINED' : accepted ? 'ACCEPTED' : 'PENDING';
     const person = accepted && row.otherPersonId
-      ? await tx.one<{ name: string | null; headline: string | null; skills: (string | null)[] }>(
+      ? await tx.one<{ name: string | null; headline: string | null; skills: (string | null)[]; interests: (string | null)[] }>(
           `MATCH (p:Knowledge {bb_id: $id})
            OPTIONAL MATCH (p)-[:HAS_SKILL]->(s:Skill)
-           RETURN p.name AS name, p.headline AS headline, collect(s.name) AS skills`,
+           WITH p, collect(s.name) AS skills
+           OPTIONAL MATCH (p)-[:INTERESTED_IN]->(i:Interest)
+           RETURN p.name AS name, p.headline AS headline, skills, collect(i.name) AS interests`,
           { id: row.otherPersonId },
         )
       : undefined;
+    const strings = (list: (string | null)[]) => list.filter((s): s is string => typeof s === 'string').sort();
     return {
       id: row.id,
       status,
       myDecision: row.mine,
-      sharedSkills: skills.map((s) => s.name).filter((n): n is string => typeof n === 'string'),
+      sharedSkills,
+      sharedInterests,
       createdAt: row.createdAt,
       person: person
-        ? { name: person.name ?? null, headline: person.headline ?? null, skills: person.skills.filter((s): s is string => typeof s === 'string').sort() }
+        ? { name: person.name ?? null, headline: person.headline ?? null, skills: strings(person.skills), interests: strings(person.interests) }
         : null,
     };
   }
