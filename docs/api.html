@@ -202,9 +202,9 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
         <g class="msg"><line x1="90" y1="252" x2="518" y2="252"/><text x="100" y="246">PUT /devices/{id}/push-token</text></g>
         <g class="msg"><line x1="90" y1="300" x2="518" y2="300"/><text x="100" y="294">POST /sync/push  {batchId, nodes, relationships}</text></g>
         <g class="msg ret"><line x1="520" y1="328" x2="92" y2="328"/><text x="510" y="322" text-anchor="end">200 COMMITTED · graphVersion 7 · stats</text></g>
-        <g class="msg fb"><line x1="520" y1="370" x2="728" y2="370"/><text x="530" y="364">FCM: MATCH_FOUND</text><text x="530" y="386" class="sub">{matchId} · "You have a new match"</text></g>
+        <g class="msg fb"><line x1="520" y1="370" x2="728" y2="370"/><text x="530" y="364">FCM: MATCH_FOUND</text><text x="530" y="386" class="sub">{matchId, score} · "You have a new match (score 3)"</text></g>
         <g class="msg"><line x1="730" y1="430" x2="522" y2="430"/><text x="720" y="424" text-anchor="end">GET /matches</text></g>
-        <g class="msg ret"><line x1="520" y1="470" x2="728" y2="470"/><text x="530" y="464">200 matches</text><text x="530" y="486" class="sub">person hidden until both accept</text></g>
+        <g class="msg ret"><line x1="520" y1="470" x2="728" y2="470"/><text x="530" y="464">200 matches</text><text x="530" y="486" class="sub">name + score; profile after both accept</text></g>
       </svg>
     </div>
     <p class="caption" id="cap" aria-live="polite"></p>
@@ -238,13 +238,13 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <section id="matches">
     <span class="eyebrow">Finding people</span>
     <h2>Matches: shared skills, mutual accept</h2>
-    <p class="lead">Right after every push, the server looks for other people whose <code>Person</code> shares at least one <code>Skill</code> with yours. Each pair gets one match. Nothing about the other person is shown until both of you accept.</p>
+    <p class="lead">Right after every push, the server looks for other people whose <code>Person</code> shares at least one <code>Skill</code> with yours. Each pair gets one match, with a <code>score</code>: one point per shared skill and per shared language. Languages raise the score but never make a match on their own. Nothing about the other person is shown until both of you accept.</p>
     <div class="two">
       <ul class="rules">
         <li><span><b>1. Found.</b> Both people's devices get a <code>MATCH_FOUND</code> push with only a <code>matchId</code>. The server records that it was sent to each device.</span></li>
         <li><span><b>2. Received.</b> The app confirms with <code>POST /matches/{id}/received</code> and its <code>deviceId</code>. The server records when.</span></li>
         <li><span><b>3. Decide.</b> Each person calls <code>POST /matches/{id}/decision</code> with <code>{"accept": true}</code> or <code>false</code>. A decision is final.</span></li>
-        <li><span><b>4. Revealed.</b> When both accepted, both get <code>MATCH_ACCEPTED</code>, and <code>GET /matches/{id}</code> includes the other person's name, headline and skills.</span></li>
+        <li><span><b>4. Revealed.</b> When both accepted, both get <code>MATCH_ACCEPTED</code>, and <code>GET /matches/{id}</code> adds the other person's headline and skills to the name you already saw.</span></li>
         <li class="no"><span><b>A decline is never shown</b> to the other person. For them the match just stays pending.</span></li>
         <li><span><b>No timer.</b> Matching runs after a push and a lost notification is not re-sent, so call <code>GET /matches</code> whenever the app opens.</span></li>
       </ul>
@@ -253,7 +253,10 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
   <span class="k">"id"</span>: <span class="s">"6f0c…"</span>,
   <span class="k">"status"</span>: <span class="s">"PENDING"</span>,
   <span class="k">"myDecision"</span>: <span class="s">"ACCEPTED"</span>,
+  <span class="k">"personName"</span>: <span class="s">"Igor"</span>,
+  <span class="k">"score"</span>: 3,
   <span class="k">"sharedSkills"</span>: [<span class="s">"Neo4j"</span>],
+  <span class="k">"sharedLanguages"</span>: [<span class="s">"Dutch"</span>, <span class="s">"English"</span>],
   <span class="k">"createdAt"</span>: <span class="s">"2026-11-30T15:40:00.000Z"</span>,
   <span class="k">"person"</span>: <span class="n">null</span>
 }
@@ -327,7 +330,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
         <div class="table-wrap"><table style="min-width:0">
           <thead><tr><th>event</th><th>data</th></tr></thead>
           <tbody>
-            <tr><td>MATCH_FOUND</td><td><code>matchId</code>. Sent to both people when a new match is found. Shown as "You have a new match".</td></tr>
+            <tr><td>MATCH_FOUND</td><td><code>matchId</code>, <code>score</code>. Sent to both people when a new match is found. Shown as "You have a new match (score 3)". Never a name.</td></tr>
             <tr><td>MATCH_ACCEPTED</td><td><code>matchId</code>. Sent to both people when the second one accepts. Shown as "Your match accepted".</td></tr>
           </tbody>
         </table></div>
@@ -335,11 +338,12 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
       <pre><span class="c">// what the app receives (all values are strings)</span>
 {
   <span class="k">"event"</span>: <span class="s">"MATCH_FOUND"</span>,
-  <span class="k">"matchId"</span>: <span class="s">"6f0c…"</span>
+  <span class="k">"matchId"</span>: <span class="s">"6f0c…"</span>,
+  <span class="k">"score"</span>: <span class="s">"3"</span>
 }
 
 <span class="c">// FCM options set by the server
-// notification: title "Big Brain", body "You have a new match"
+// notification: title "Big Brain", body "You have a new match (score 3)"
 // android: priority high
 // apns:    apns-push-type alert, priority 10</span></pre>
     </div>
@@ -414,7 +418,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     'The batch is committed in one transaction. The response holds the new graph version and how many nodes were created, merged or unchanged.',
     'The push made a new match: Big Brain tells both people\u2019s devices. The message holds only a match id.',
     'Phone B asks for its matches.',
-    'Phone B sees the shared skills. The other person stays hidden until both accept.',
+    'Phone B sees the other person\u2019s name, the score and the shared skills. Headline and skills stay hidden until both accept.',
   ];
   const groups = [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9], [10]];
   let si = msgs.length - 1, st = null, sPlaying = !reduce;
@@ -491,8 +495,8 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
     "relationshipsUnchanged": 0,
     "relationshipsDeduplicatedInBatch": 0, "conflicts": 0 },
   "committedAt": "2026-11-29T09:12:00.412Z" }`, codes: ['200', '400', '401', '403', '413', '503'] },
-    { g: 'Matches', m: 'GET', p: '/api/v1/matches', d: 'Your matches: people whose Person shares a Skill with yours. person stays null until both accepted.', res: '{ "matches": [ Match, … ] }', codes: ['200', '401', '403'] },
-    { g: 'Matches', m: 'GET', p: '/api/v1/matches/{id}', d: 'One match. Includes the other person (name, headline, skills) only when both accepted. 404 if you are not in it.', res: '{ "id": "6f0c…", "status": "PENDING", "myDecision": "PENDING",\n  "sharedSkills": ["Neo4j"], "createdAt": "…", "person": null }', codes: ['200', '401', '403', '404'] },
+    { g: 'Matches', m: 'GET', p: '/api/v1/matches', d: 'Your matches: people whose Person shares a Skill with yours. Each has personName and score; person (headline, skills) stays null until both accepted.', res: '{ "matches": [ Match, … ] }', codes: ['200', '401', '403'] },
+    { g: 'Matches', m: 'GET', p: '/api/v1/matches/{id}', d: 'One match. Includes the other person (name, headline, skills) only when both accepted. 404 if you are not in it.', res: '{ "id": "6f0c…", "status": "PENDING", "myDecision": "PENDING",\n  "personName": "Igor", "score": 3, "sharedSkills": ["Neo4j"],\n  "sharedLanguages": ["Dutch", "English"], "createdAt": "…", "person": null }', codes: ['200', '401', '403', '404'] },
     { g: 'Matches', m: 'POST', p: '/api/v1/matches/{id}/received', d: 'Confirm that this device received the push for a match. Safe to repeat; the first time is kept. 404 if that event was never sent to this device.', req: '{ "deviceId": "iphone-7f3a", "event": "MATCH_FOUND" }', res: '{ "deviceId": "iphone-7f3a", "event": "MATCH_FOUND",\n  "sentAt": "…", "receivedAt": "…" }', codes: ['200', '400', '403', '404'] },
     { g: 'Matches', m: 'POST', p: '/api/v1/matches/{id}/decision', d: 'Accept or decline. Final: repeating the same answer is fine, changing it gives 409. When the second person accepts, both get MATCH_ACCEPTED.', req: '{ "accept": true }', res: 'Match', codes: ['200', '400', '404', '409 already decided'] },
     { g: 'Brain', m: 'GET', p: '/api/v1/brain/status', d: 'A summary of the shared brain. Needs membership, so register a device first.', res: '{ "brainId": "default", "graphVersion": 7,\n  "lastCommittedAt": "…", "knowledge": { "nodes": 1284, "relationships": 3310 },\n  "members": 2, "activeDevices": 3, "openConflicts": 1 }', codes: ['200', '401', '403'] },

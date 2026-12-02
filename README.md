@@ -6,7 +6,7 @@ phone never receives another person's graph. This service authenticates clients
 with Firebase, manages their devices, merges pushed batches into an embedded
 [Relate](https://github.com/relatedb/relate) database through a single
 serialised queue, finds people who share a skill, and tells them through
-Firebase Cloud Messaging. The other person is revealed only when both accept.
+Firebase Cloud Messaging. A match request shows the other person's name and a score; their headline and skills are revealed only when both accept.
 The central graph is temporary: see [Data lifecycle](#data-lifecycle-plan).
 
 - [Data lifecycle (plan)](#data-lifecycle-plan)
@@ -35,8 +35,11 @@ People's data lives on their phones. The Big Brain only holds a temporary merged
 - **Revoking access deletes that person's data.** When someone revokes access,
   the server removes:
   - their `SystemUser`, `Device` nodes and `REGISTERED` links, push tokens,
-    their matches with the notification records, and the conflicts they raised
-    (`SystemFactConflict.owner`);
+    and the conflicts they raised (`SystemFactConflict.owner`);
+  - their matches: the rows in `matches`, the whole log of those matches in
+    `match_events`, and the `MATCHED_WITH` connections of their Person.
+    **This part is built** (`MatchingService.forget(uid)`), but nothing calls it
+    yet: it waits for the revoke trigger below;
   - their owner hash from `bb_owners` on every knowledge node and relationship,
     then every node and relationship whose `bb_owners` is left empty. Shared
     nodes, such as a `Skill` or `Company` that someone else also has, stay but
@@ -48,9 +51,9 @@ People's data lives on their phones. The Big Brain only holds a temporary merged
 **Still to decide**
 - [ ] When the wipe runs: after a fixed time, at the end of each merge session, or at the end of the event.
 - [ ] How a revoke is triggered: from the app (a new endpoint), by an admin, or when the Firebase account is deleted.
-- [ ] Revealed matches: once both people accepted, each phone has seen the other's
-      name, headline and skills. A revoke deletes the match on the server but cannot
-      take that back from the other phone.
+- [ ] Revealed matches: a matched phone has seen the other person's name as soon as
+      the match was found, and their headline and skills once both accepted. A revoke
+      deletes the match on the server but cannot take that back from the other phone.
 
 ## Architecture
 
@@ -116,8 +119,7 @@ response.
                                 lastSequence, lastPushedVersion})
 (:Knowledge:Person {bb_id: personId})-[:REGISTERED]->(:Device)       // once that Person node is in the brain
 (:SystemBrain)-[:SYSTEM_HAS_VERSION]->(:SystemGraphVersion {brainId, version, updatedAt})
-(:SystemUser)-[:SYSTEM_IN_MATCH {decision, decidedAt}]->(:SystemMatch {matchId, key, createdAt, sharedSkillIds, acceptedAt?})
-(:Device)-[:SYSTEM_NOTIFIED {event, sentAt, receivedAt?}]->(:SystemMatch)   // sent to this device / confirmed by it
+(:Knowledge:Person)-[:MATCHED_WITH {since}]->(:Knowledge:Person)      // only once both people accepted the match
 (:SystemFactConflict {owner, deviceId, entityId, property, existingValue, incomingValue, status})
 (:Knowledge:<Labels> {bb_id, bb_hash, bb_owners: [ownerHash…], bb_version, …domain properties})
 (:Knowledge)-[:<TYPE> {bb_id, bb_owners: [ownerHash…], bb_version, …domain properties}]->(:Knowledge)
@@ -139,8 +141,36 @@ What the `bb_*` fields on merged knowledge mean:
 
 Constraints (verified against Relate 1.4): unique `SystemUser.uid`,
 `Device.deviceId`, `SystemBrain.brainId`, `SystemGraphVersion.brainId` and
-`Knowledge.bb_id`, `SystemMatch.matchId` and `SystemMatch.key` (one match per pair), plus range indexes on `Knowledge.bb_version` and
+`Knowledge.bb_id`, plus range indexes on `Knowledge.bb_version` and
 `Device.pushToken`.
+
+### Matches live in SQLite, not in the graph
+
+The graph holds knowledge. Pending matches, decisions and the history of what was
+sent are kept in one SQLite file next to the Relate store (`matches.sqlite`, set
+with `MATCH_DB_PATH`). It uses Node's built-in `node:sqlite`, so there is no extra
+container or dependency; Node prints one `ExperimentalWarning` for it at startup.
+
+| Table | One row per | Columns |
+|---|---|---|
+| `matches` | pair of accounts (current state) | `id`, `uid_a`, `uid_b` (sorted), `pair_key` (unique), `shared_skill_ids`, `shared_language_ids` (JSON), `score`, `decision_a`, `decided_at_a`, `decision_b`, `decided_at_b`, `created_at`, `accepted_at` |
+| `match_events` | thing that happened (append-only log) | `id`, `match_id`, `event`, `uid`, `device_id`, `notification`, `detail`, `created_at` |
+
+Events: `MATCH_CREATED`, `NOTIFICATION_SENT`, `NOTIFICATION_FAILED`, `NOTIFICATION_SKIPPED`,
+`NOTIFICATION_RECEIVED`, `ACCEPTED`, `DECLINED`, `MATCH_REVEALED`. For the three
+notification events, `notification` says which push it was (`MATCH_FOUND` or
+`MATCH_ACCEPTED`) and `detail` holds the reason of a failure. The log holds
+account ids, device ids and match ids only: no names and no skills.
+
+To read the log, stop nothing (SQLite allows readers alongside the server):
+
+```bash
+sqlite3 data/matches.sqlite "SELECT created_at, event, uid, device_id, notification, detail FROM match_events ORDER BY id"
+```
+
+The two stores cannot share a transaction. The knowledge commits first; matches
+are recorded right after. If that second step fails, the push still succeeds and
+the next push by either person records the match.
 
 A store created before these changes (with `SystemDevice`, `SystemSyncBatch` or
 `k_…` ids) is not migrated: start with an empty store.
@@ -161,9 +191,10 @@ A store created before these changes (with `SystemDevice`, `SystemSyncBatch` or
 - **Owners, not receipts.** Every node and relationship lists the accounts that sent it in `bb_owners`. That is all the provenance the server keeps; there is no per-push record. Re-sending a batch is harmless: the response says `changed: false` with everything counted as unchanged. The `batchId` is echoed back and logged only.
 - **Graph version.** A monotonically increasing integer per brain, advanced only by batches that change something. Every changed node or relationship carries `bb_version`.
 - **No sync back.** There is no pull endpoint: the merged graph never leaves the server. The only data about other people a phone can get is a match it accepted, after the other person accepted too.
-- **Matches.** Inside every push transaction the server looks for other accounts whose `Person` shares at least one `Skill` with the pusher's (`(:Person)-[:HAS_SKILL]->(:Skill)<-[:HAS_SKILL]-(:Person)`, both people linked to an account through `personId`). Each pair gets one `SystemMatch`, however often either pushes; later pushes only refresh the shared skills.
-  - **Notified once per device.** `MATCH_FOUND` goes to every active device with a push token of both people. A `SYSTEM_NOTIFIED {event, sentAt}` link is written for each device FCM accepted, so the same event is never sent to a device twice. The phone confirms with `POST /matches/:id/received`, which sets `receivedAt`.
-  - **Mutual accept.** Each person answers with `POST /matches/:id/decision`. A decision is final. A decline is never shown to the other person: to them the match stays pending. When both accepted, `MATCH_ACCEPTED` goes to both and `GET /matches/:id` returns the other person's name, headline and skills.
+- **Matches.** Inside every push transaction the server looks for other accounts whose `Person` shares at least one `Skill` with the pusher's (`(:Person)-[:HAS_SKILL]->(:Skill)<-[:HAS_SKILL]-(:Person)`, both people linked to an account through `personId`). Right after the commit each pair gets one row in `matches` (SQLite), however often either pushes; later pushes only refresh what the two share and the score.
+  - **Score.** One point per shared `Skill` and one per shared `Language` (`SPEAKS`). A shared skill is required: languages raise the score but never make a match on their own, since nearly everyone shares one. `GET /matches` returns `personName` (the other person's name), `score`, `sharedSkills` and `sharedLanguages` from the start, so a person can use them to decide. The `MATCH_FOUND` push carries the score too. The rules and points are the `RULES` table in `src/services/matching.ts`.
+  - **Notified once per device.** `MATCH_FOUND` goes to every active device with a push token of both people. A `NOTIFICATION_SENT` row is logged for each device FCM accepted, so the same event is never sent to a device twice; a `NOTIFICATION_FAILED` row is logged for the others, and a `NOTIFICATION_SKIPPED` row for a device that could not be tried (`no push token` or `device inactive`). The phone confirms with `POST /matches/:id/received`, which logs `NOTIFICATION_RECEIVED`.
+  - **Mutual accept.** Each person answers with `POST /matches/:id/decision`. A decision is final. A decline is never shown to the other person: to them the match stays pending. When both accepted, the two Person nodes are connected with `MATCHED_WITH` (the only trace of a match in the graph), `MATCH_ACCEPTED` goes to both, and `GET /matches/:id` returns the other person's name, headline and skills.
   - **No timer.** Matching only runs after a push, and a notification that never arrived is not retried. The app should call `GET /matches` when it opens.
 - **Extension points.** `EntityResolutionStrategy`: matching rules that map a node onto a different existing node (none by default; e.g. name variants, vector similarity, LLM proposals with `confidence < 1`), `ConflictPolicy` (confidence scores, multi-source corroboration) and the `DeduplicationService` / `ReconciliationService` interfaces. Optional `confidence` (0–1) on new nodes and relationships is stored as `bb_maxConfidence`.
 - **Out of scope** (as specified): deletions, concurrent edits, conflict resolution and full bidirectional replication. The exceptions are deleting a person's data on revoke and wiping the whole brain, which are planned: see [Data lifecycle](#data-lifecycle-plan).
@@ -308,7 +339,7 @@ Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404
 | PUT | `/api/v1/devices/:id/push-token` | Register/rotate the FCM token (never returned) |
 | DELETE | `/api/v1/devices/:id` | Deactivate (no sync, no pushes; history kept) |
 | POST | `/api/v1/sync/push` | Submit a batch |
-| GET | `/api/v1/matches` | Your matches (the other person only when both accepted) |
+| GET | `/api/v1/matches` | Your matches: the other person's name and the score; headline and skills only when both accepted |
 | GET | `/api/v1/matches/:id` | One match |
 | POST | `/api/v1/matches/:id/received` | Confirm this device received the push (`{deviceId, event}`) |
 | POST | `/api/v1/matches/:id/decision` | Accept or decline (`{accept}`), final |
@@ -347,7 +378,7 @@ A match looks like `{"id":"…","status":"PENDING","myDecision":"PENDING","share
 
 Payload rules: every node has an `id` (1–512 characters, unique within the batch). Labels look like `^[A-Z][A-Za-z0-9_]*$` (not `Knowledge`, `Device` or `System*`). Relationship types look like `^[A-Z][A-Z0-9_]*$` (not `REGISTERED` or `SYSTEM_*`). Property names look like `^[A-Za-z][A-Za-z0-9_]*$` and must not start with `bb_`. Property values are strings, numbers, booleans, or homogeneous lists of one of those; Relate rejects maps, nulls inside lists and mixed lists. Integer-valued numbers are stored as INTEGER. A relationship's `from` and `to` are node ids, of nodes in the same batch or already in the brain (sent earlier by any phone). Unknown request fields are stripped.
 
-**Push-notification payload** (FCM `data`): `{ "event": "MATCH_FOUND", "matchId": "…" }`, with the notification text "You have a new match". Events: `MATCH_FOUND` (a new match, to both people) and `MATCH_ACCEPTED` (both accepted, to both people).
+**Push-notification payload** (FCM `data`): `{ "event": "MATCH_FOUND", "matchId": "…", "score": "3" }`, with the notification text "You have a new match (score 3)". The name is never in a push: the app reads it from `GET /matches`. Events: `MATCH_FOUND` (a new match, to both people) and `MATCH_ACCEPTED` (both accepted, to both people).
 
 ## Testing
 
@@ -355,13 +386,13 @@ Payload rules: every node has an `id` (1–512 characters, unique within the bat
 pnpm test
 ```
 
-104 tests (Vitest + `fastify.inject`). Firebase is mocked with a fake verifier and a fake FCM transport. Every database test uses a **real temporary Relate store**. Coverage:
+114 tests (Vitest + `fastify.inject`). Firebase is mocked with a fake verifier and a fake FCM transport. Every database test uses a **real temporary Relate store**. Coverage:
 
 - startup and health/readiness; auth with valid, invalid, expired and malformed tokens (401); access policy (403); token-infrastructure outage (503)
 - device registration, ownership enforcement, push-token registration and rotation; `(:Person)-[:REGISTERED]->(:Device)` links, one Person per account, moving links to a new Person id
 - payload validation, re-sent batches changing nothing, graph-version progression, same-id merging across users (never by name), owner hashes on merged nodes and relationships, content hashes kept in step with merges, conflict recording, relationship dedup, no pull endpoint
 - concurrent requests against an instrumented Relate connection (never more than one statement in flight); queue backpressure, error propagation, re-entrancy guard and drain
-- matches: one per pair sharing a skill, no personal data in the push, sent and received recorded per device, the other person hidden until both accept, declines never shown, strangers get 404
+- matches: one per pair sharing a skill, scored by shared skills and languages, no match on a language alone, no personal data in the push or the log, sent, failed and received logged per device, every step logged in order, the other person hidden until both accept, `MATCHED_WITH` only after both accept and never from a phone, declines never shown, strangers get 404, revoke removing one person's matches only
 - notification dispatch after commit, failure without data loss, inactive and token-less devices skipped, invalid-token removal
 - persistence across restarts (child processes, since Relate allows one writer per process); in-process graceful shutdown
 - the real entry point over native HTTPS with clean SIGTERM shutdown
@@ -392,6 +423,7 @@ The smoke test covers health, readiness, 401s, registration, push, a re-push tha
 
 ## Persistence and backups
 
+- The matches and their log are one SQLite file in the same volume (`/data/matches.sqlite`). Back it up and delete it together with the Relate store.
 - Relate stores a directory with a WAL plus Parquet shards (`/data/relate` in the volume). Auto-commit and committed transactions are fsync'd to the WAL before the call returns. Graceful shutdown also writes a checkpoint.
 - **The data must not outlive the sandbox** (see [Data lifecycle](#data-lifecycle-plan)). Back up only test data: a backup of real members' data would keep what the wipe or a revoke should remove.
 - **Back up a consistent copy** by stopping the service first (Relate keeps a single-writer lock file in the store):
@@ -399,7 +431,7 @@ The smoke test covers health, readiness, 401s, registration, push, a re-push tha
   docker compose stop big-brain
   ```
   ```bash
-  docker run --rm -v big-brain_relate-data:/data -v "$PWD":/backup debian:bookworm-slim tar czf /backup/relate-$(date +%F).tgz -C /data relate
+  docker run --rm -v big-brain_relate-data:/data -v "$PWD":/backup debian:bookworm-slim tar czf /backup/relate-$(date +%F).tgz -C /data relate matches.sqlite
   ```
   ```bash
   docker compose start big-brain
@@ -413,10 +445,10 @@ The smoke test covers health, readiness, 401s, registration, push, a re-push tha
 - **Single instance, in-memory queue.** No horizontal scaling. Queued, uncommitted work is lost on a crash; clients must retry (re-sending is harmless).
 - **Whole graph in RAM** (a Relate design choice). Size the host accordingly.
 - **Additive sync only.** No deletion propagation, edit propagation of existing values, or conflict resolution. Contradictions are recorded but stay `OPEN`; there is no API to resolve them yet.
-- **No revoke or wipe yet.** Both are planned ([Data lifecycle](#data-lifecycle-plan)). Until then, a person's data stays until the volume is deleted.
+- **No revoke or wipe yet.** Both are planned ([Data lifecycle](#data-lifecycle-plan)). Only the matches part of a revoke is built, and no endpoint calls it. Until then, a person's data stays until the volume is deleted.
 - **Matching is exact and push-driven.** Two people match only on the same `Skill` node (same id); related skills don't count. It runs after a push, so registering a `personId` for a Person already in the brain matches on the next push.
 - **Membership is per instance.** One brain (`BRAIN_ID`) per server. Anyone passing the access policy who registers a device becomes a member.
-- **FCM delivery is best-effort.** Nothing is retried; `receivedAt` stays empty for a push that never arrived.
+- **FCM delivery is best-effort.** Nothing is retried; a push that never arrived has no `NOTIFICATION_RECEIVED` row in the log.
 - **No rate limiting** beyond queue backpressure and body/batch size limits.
 - **Relate's Node SDK has no `Database.close()`** (1.4.0). The writer lock is released when the process exits; this was verified, including after `SIGKILL`.
 

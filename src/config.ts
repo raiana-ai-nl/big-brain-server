@@ -14,6 +14,8 @@ export interface AppConfig {
     keyPath: string;
   };
   relateDbPath: string;
+  /** SQLite file with the matches and their event log (MATCH_DB_PATH). Defaults to matches.sqlite next to the Relate store. */
+  matchDbPath: string;
   firebase: {
     /** Path to the service account JSON (GOOGLE_APPLICATION_CREDENTIALS). */
     credentialsPath: string | undefined;
@@ -123,6 +125,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
   }
 
   const credentialsPath = optStr(env, 'GOOGLE_APPLICATION_CREDENTIALS');
+  const relateDbPath = path.resolve(str(env, 'RELATE_DB_PATH', './data/relate'));
 
   return {
     nodeEnv,
@@ -130,7 +133,8 @@ export function loadConfig(env: Env = process.env): AppConfig {
     port: int(env, 'PORT', 8443, 0, 65535),
     logLevel,
     tls: { enabled: tlsEnabled, certPath, keyPath },
-    relateDbPath: path.resolve(str(env, 'RELATE_DB_PATH', './data/relate')),
+    relateDbPath,
+    matchDbPath: path.resolve(str(env, 'MATCH_DB_PATH', path.join(path.dirname(relateDbPath), 'matches.sqlite'))),
     firebase: {
       credentialsPath: credentialsPath ? path.resolve(credentialsPath) : undefined,
       projectId: optStr(env, 'FIREBASE_PROJECT_ID'),

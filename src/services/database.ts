@@ -34,9 +34,6 @@ const SCHEMA_STATEMENTS: readonly string[] = [
   'CREATE CONSTRAINT device_id IF NOT EXISTS FOR (n:Device) REQUIRE n.deviceId IS UNIQUE',
   'CREATE CONSTRAINT system_brain_id IF NOT EXISTS FOR (n:SystemBrain) REQUIRE n.brainId IS UNIQUE',
   'CREATE CONSTRAINT system_graph_version_brain IF NOT EXISTS FOR (n:SystemGraphVersion) REQUIRE n.brainId IS UNIQUE',
-  'CREATE CONSTRAINT system_match_id IF NOT EXISTS FOR (n:SystemMatch) REQUIRE n.matchId IS UNIQUE',
-  // One match per pair of accounts: key = the two uids, sorted.
-  'CREATE CONSTRAINT system_match_key IF NOT EXISTS FOR (n:SystemMatch) REQUIRE n.key IS UNIQUE',
   'CREATE INDEX device_push_token IF NOT EXISTS FOR (n:Device) ON (n.pushToken)',
   // Domain knowledge: the node's id from the phones' graphs, and the version that last changed it.
   'CREATE CONSTRAINT knowledge_id IF NOT EXISTS FOR (n:Knowledge) REQUIRE n.bb_id IS UNIQUE',

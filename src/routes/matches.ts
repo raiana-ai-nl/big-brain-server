@@ -14,7 +14,7 @@ export const matchRoutes: FastifyPluginAsyncTypebox<{ matching: MatchingService 
       schema: {
         tags: ['matches'],
         summary: 'People who share a skill with you',
-        description: 'The other person (name, headline, skills) is included only when both of you accepted.',
+        description: "Each match has the other person's name and a score. Their headline and skills are included only when both of you accepted.",
         security,
         response: { 200: MatchList, ...authErrors },
       },
