@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import { conflict, forbidden, notFound } from '../errors.js';
-import type { Match, MatchDecision, MatchGraph, MatchReceived } from '../schemas/matches.js';
+import type { Match, MatchDecision, MatchGraph, MatchMessage, MatchReceived } from '../schemas/matches.js';
 import type { SyncNode } from '../schemas/sync.js';
 import type { DatabaseService, Tx } from './database.js';
 import { loadOwnedDevice } from './devices.js';
-import type { MatchRecord, MatchStore, NewMatchEvent, SharedThings } from './match-store.js';
+import type { MatchMessageRow, MatchRecord, MatchStore, NewMatchEvent, SharedThings } from './match-store.js';
 import type { MeetupStore } from './meetup-store.js';
 import type { NotificationService, PushPayload } from './notifications.js';
 import { ownerKey, publicProperties } from './reconciliation.js';
@@ -176,10 +176,66 @@ export class MatchingService {
     return this.get(uid, matchId);
   }
 
+  /** The chat of a match, as the caller sees it. Only once both accepted. */
+  messages(uid: string, matchId: string, afterId?: number): MatchMessage[] {
+    this.chat(uid, matchId);
+    return this.store.messages(matchId, afterId).map((row) => this.message(row, uid));
+  }
+
+  /** Adds a message to the chat and pushes a signal (without the text) to the other person's phones. */
+  sendMessage(uid: string, matchId: string, text: string): MatchMessage {
+    const record = this.chat(uid, matchId);
+    const row = this.store.addMessage(matchId, uid, text.trim(), new Date().toISOString());
+    this.notifications.dispatch('MATCH_MESSAGE', async () => {
+      const devices = await this.db.read('matches.chat.targets', (tx) =>
+        tx.query<{ deviceId: string }>('MATCH (:SystemUser {uid: $uid})-[:SYSTEM_OWNS]->(d:Device) RETURN d.deviceId AS deviceId', { uid: record.otherUid }),
+      );
+      const payload: PushPayload = { event: 'MATCH_MESSAGE', data: { matchId }, alert: { title: 'Big Brain', body: 'New message from your match' } };
+      return this.notifications.sendToDevices(devices.map((d) => d.deviceId), payload);
+    });
+    return this.message(row, uid);
+  }
+
+  /** The match, if the caller is in it and may chat: 404 for strangers, 403 until both accepted. */
+  private chat(uid: string, matchId: string): MatchRecord {
+    const record = this.find(uid, matchId);
+    if (record.mine !== 'ACCEPTED' || record.theirs !== 'ACCEPTED') throw forbidden('You can chat once you both accepted the match');
+    return record;
+  }
+
+  private message(row: MatchMessageRow, uid: string): MatchMessage {
+    return { id: row.id, mine: row.senderUid === uid, text: row.body, sentAt: row.createdAt };
+  }
+
   /**
-   * Records that the two people of a match met in person and trust each other.
-   * It needs both to have accepted. Nothing calls this yet: the trigger (a QR
-   * scan between the two phones) is still to be designed.
+   * A phone says its owner met the other person: it sends this after the two phones exchanged their
+   * graphs directly. The match is met once both people's phones said so.
+   */
+  async reportMet(uid: string, matchId: string): Promise<Match> {
+    this.find(uid, matchId);
+    const result = this.store.reportMet(uid, matchId, new Date().toISOString());
+    if (!result) throw conflict('Two people can only be recorded as having met after both accepted the match');
+    if (result.met) this.log.info({ matchId }, 'Match confirmed as met in person');
+    return this.get(uid, matchId);
+  }
+
+  /**
+   * The same report by the other person's id, which is what a phone knows after scanning their code.
+   * Two people without an accepted match can meet too: then there is nothing to record here, and
+   * the MET relationship their phones sync is all Big Brain learns.
+   */
+  async reportMetWith(uid: string, personId: string): Promise<{ matchId: string | null; met: boolean }> {
+    const other = await this.db.read('matches.met.person', (tx) =>
+      tx.one<{ uid: string }>('MATCH (u:SystemUser {personId: $personId}) RETURN u.uid AS uid', { personId }),
+    );
+    const record = other && this.store.forUser(uid).find((r) => r.otherUid === other.uid);
+    if (!record || record.mine !== 'ACCEPTED' || record.theirs !== 'ACCEPTED') return { matchId: null, met: false };
+    return { matchId: record.id, met: (await this.reportMet(uid, record.id)).met };
+  }
+
+  /**
+   * Records at once that the two people of a match met in person and trust each other.
+   * It needs both to have accepted. Phones go through reportMet instead.
    */
   confirmMet(matchId: string): void {
     if (!this.store.pairOf(matchId)) throw notFound(`Match ${matchId} not found`);

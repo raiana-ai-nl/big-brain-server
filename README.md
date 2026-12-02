@@ -277,7 +277,8 @@ lines; the group stays for the others.
   - **Notified once per device.** `MATCH_FOUND` goes to every active device with a push token of both people. A `NOTIFICATION_SENT` row is logged for each device FCM accepted, so the same event is never sent to a device twice; a `NOTIFICATION_FAILED` row is logged for the others, and a `NOTIFICATION_SKIPPED` row for a device that could not be tried (`no push token` or `device inactive`). The phone confirms with `POST /matches/:id/received`, which logs `NOTIFICATION_RECEIVED`.
   - **Mutual accept.** Each person answers with `POST /matches/:id/decision`. A decision is final. A decline is never shown to the other person: to them the match stays pending. When both accepted, the two Person nodes are connected with `MATCHED_WITH` (the only trace of a match in the graph), `MATCH_ACCEPTED` goes to both, and `GET /matches/:id` returns the other person's name, headline, skills and interests.
   - **Where two people meet is theirs to agree on.** The server gives a one-to-one match no table and no time.
-  - **Met in person.** A match both accepted can be recorded as met (`MatchingService.confirmMet(matchId)`, logged as `MET_CONFIRMED`). `GET /matches` then returns `met: true`. Nothing calls this yet: the trigger, a QR scan between the two phones, is still to be designed.
+  - **Chat.** Once both accepted, the two can write to each other: `POST /matches/:id/messages` (`{ "text": "…" }`, up to 2000 characters) and `GET /matches/:id/messages` (oldest first; `?after=<id>` returns only newer ones). Messages are kept in the `match_messages` table (`id`, `match_id`, `sender_uid`, `body`, `created_at`) and returned as `{ id, mine, text, sentAt }`, so a phone never gets an account id. The other person gets a `MATCH_MESSAGE` push with only the match id and the line "New message from your match". Before both accepted the endpoints answer 403; to anyone outside the match, 404. A revoke deletes the chat with the match.
+  - **Met in person.** A match both accepted can be recorded as met by the two phones: after they exchanged their graphs directly (phone to phone, paired by the code one shows on "My code" and the other scans), each sends `POST /met` with the other person's id (or `POST /matches/:id/met` when it knows the match). Each report is logged as `MET_REPORTED`; when both have reported, the match is met (`MET_CONFIRMED`) and `GET /matches` returns `met: true`. The `MET` relationship between the two people reaches the graph through each phone's next sync push.
   - **Graph exchange.** Once met, each of the two can read the other's whole graph with `GET /matches/:id/graph`: every node and relationship the other person synced (found through `bb_owners`), in the shape phones push, plus the id of their Person node. Before that it answers 403. This is the one case in which knowledge leaves the server.
   - **No timer.** Matching only runs after a push, and a notification that never arrived is not retried. The app should call `GET /matches` when it opens.
 - **Extension points.** `EntityResolutionStrategy`: matching rules that map a node onto a different existing node (none by default; e.g. name variants, vector similarity, LLM proposals with `confidence < 1`), `ConflictPolicy` (confidence scores, multi-source corroboration) and the `DeduplicationService` / `ReconciliationService` interfaces. Optional `confidence` (0–1) on new nodes and relationships is stored as `bb_maxConfidence`.
@@ -427,6 +428,10 @@ Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404
 | POST | `/api/v1/sync/push` | Submit a batch |
 | GET | `/api/v1/meetups` | Your meetup invite: skill, room, venue, time, number of people |
 | POST | `/api/v1/meetups/:id/received` | Confirm that this device received the invite push |
+| GET | `/api/v1/matches/:id/messages` | The chat with your match, once both accepted |
+| POST | `/api/v1/matches/:id/messages` | Send a chat message to your match |
+| POST | `/api/v1/met` | Say that you met a person (`{personId}`); counts on your accepted match with them, if any |
+| POST | `/api/v1/matches/:id/met` | Say that you met your match in person; met once both said so |
 | GET | `/api/v1/matches/:id/graph` | The other person's whole graph, once you two met in person |
 | GET | `/api/v1/matches` | Your matches: the other person's name and the score; headline and skills only when both accepted |
 | GET | `/api/v1/matches/:id` | One match |
@@ -538,12 +543,13 @@ What the participant's app does with `MEETING_SHARED` is not built yet.
 pnpm test
 ```
 
-191 tests (Vitest + `fastify.inject`). Firebase is mocked with a fake verifier and a fake FCM transport. Every database test uses a **real temporary Relate store**. Coverage:
+198 tests (Vitest + `fastify.inject`). Firebase is mocked with a fake verifier and a fake FCM transport. Every database test uses a **real temporary Relate store**. Coverage:
 
 - startup and health/readiness; auth with valid, invalid, expired and malformed tokens (401); access policy (403); token-infrastructure outage (503)
 - device registration, ownership enforcement, push-token registration and rotation; `(:Person)-[:REGISTERED]->(:Device)` links, one Person per account, moving links to a new Person id
 - payload validation, re-sent batches changing nothing, graph-version progression, same-id merging across users (never by name), owner hashes on merged nodes and relationships, content hashes kept in step with merges, conflict recording, relationship dedup, no pull endpoint
 - concurrent requests against an instrumented Relate connection (never more than one statement in flight); queue backpressure, error propagation, re-entrancy guard and drain
+- chat: only once both accepted, the same messages in order from each side, only newer ones with `after`, a push to the other person without the text, empty and oversized messages refused, strangers kept out, deleted on revoke
 - met in person: only after both accepted, the other person's graph before and after, strangers kept out, people who met left out of new groups but kept in the one they had, room status following the groups
 - matches: one per pair sharing a skill or an interest (including meeting topics), scored by shared skills, interests and languages, no match on a language alone, no personal data in the push or the log, sent, failed and received logged per device, every step logged in order, the other person hidden until both accept, `MATCHED_WITH` only after both accept and never from a phone, declines never shown, strangers get 404, revoke removing one person's matches only
 - meetups: the grouping rules as a pure planner (minimum size, one group per person, late joiners, full groups, no slot left, started slots, stable result), one invite push per person and never twice, the invite read over the API, skipped, failed and confirmed invites logged per device, invalid slots file, revoke

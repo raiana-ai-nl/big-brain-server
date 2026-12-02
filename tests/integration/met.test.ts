@@ -72,6 +72,51 @@ describe('people who met in person', () => {
     expect(ctx.app.services.matchStore.events(id).filter((e) => e.event === 'MET_CONFIRMED')).toHaveLength(1);
   });
 
+  it('is met once both phones report it', async () => {
+    await start();
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    await join('mallory', ['Cobol']);
+    const id = (await matchesOf('alice'))[0]!.id;
+
+    // Not before both accepted, and not for someone outside the match.
+    expect((await call('alice', 'POST', `/matches/${id}/met`)).statusCode).toBe(409);
+    await call('alice', 'POST', `/matches/${id}/decision`, { accept: true });
+    await call('bob', 'POST', `/matches/${id}/decision`, { accept: true });
+    expect((await call('mallory', 'POST', `/matches/${id}/met`)).statusCode).toBe(404);
+
+    // One report is not enough, however often it is sent.
+    expect((await call('alice', 'POST', `/matches/${id}/met`)).json()).toMatchObject({ id, met: false });
+    expect((await call('alice', 'POST', `/matches/${id}/met`)).json()).toMatchObject({ met: false });
+    expect((await matchesOf('bob'))[0]).toMatchObject({ met: false });
+
+    expect((await call('bob', 'POST', `/matches/${id}/met`)).json()).toMatchObject({ id, met: true });
+    expect((await call('alice', 'POST', `/matches/${id}/met`)).json()).toMatchObject({ met: true });
+    const events = ctx.app.services.matchStore.events(id).map((e) => e.event);
+    expect(events.filter((e) => e === 'MET_REPORTED')).toHaveLength(2);
+    expect(events.filter((e) => e === 'MET_CONFIRMED')).toHaveLength(1);
+  });
+
+  it('takes the report by person id, as a phone knows it after scanning a code', async () => {
+    await start();
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    await join('mallory', ['Cobol']);
+    const id = (await matchesOf('alice'))[0]!.id;
+    const met = async (user: User, personId: string) => (await call(user, 'POST', '/met', { personId })).json();
+
+    // No accepted match yet, no match at all, an unknown person: nothing is recorded.
+    expect(await met('alice', 'bob-id')).toEqual({ matchId: null, met: false });
+    expect(await met('alice', 'mallory-id')).toEqual({ matchId: null, met: false });
+    expect(await met('alice', 'nobody')).toEqual({ matchId: null, met: false });
+
+    await call('alice', 'POST', `/matches/${id}/decision`, { accept: true });
+    await call('bob', 'POST', `/matches/${id}/decision`, { accept: true });
+    expect(await met('alice', 'bob-id')).toEqual({ matchId: id, met: false });
+    expect(await met('bob', 'alice-id')).toEqual({ matchId: id, met: true });
+    expect((await matchesOf('alice'))[0]).toMatchObject({ met: true });
+  });
+
   it('hands over the other person\'s whole graph only after they met', async () => {
     await start();
     await join('alice', ['Neo4j', 'Rust']);

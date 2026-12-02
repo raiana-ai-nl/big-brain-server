@@ -58,5 +58,24 @@ export type MatchReceivedBody = Static<typeof MatchReceivedBody>;
 export const MatchReceived = Type.Object({ deviceId: Type.String(), event: MatchEvent, sentAt: Type.String(), receivedAt: Type.String() });
 export type MatchReceived = Static<typeof MatchReceived>;
 
+/** A chat message as its reader sees it: who wrote it is only "me" or "the other person". */
+export const MatchMessage = Type.Object({
+  id: Type.Integer(),
+  mine: Type.Boolean(),
+  text: Type.String(),
+  sentAt: Type.String(),
+});
+export type MatchMessage = Static<typeof MatchMessage>;
+
+export const MatchMessageList = Type.Object({ messages: Type.Array(MatchMessage) });
+/** `after`: the id of the last message the app already has, to fetch only newer ones. */
+export const MatchMessagesQuery = Type.Object({ after: Type.Optional(Type.Integer({ minimum: 0 })) });
+export const MatchMessageBody = Type.Object({ text: Type.String({ minLength: 1, maxLength: 2000, pattern: '\\S' }) }, { additionalProperties: false });
+
+/** `personId`: the other person's id, read from their code. */
+export const MetBody = Type.Object({ personId: Identifier }, { additionalProperties: false });
+/** `matchId` is null when the two have no match both accepted; `met` is true once both reported. */
+export const MetResult = Type.Object({ matchId: Type.Union([Type.String(), Type.Null()]), met: Type.Boolean() });
+
 export const MatchDecisionBody = Type.Object({ accept: Type.Boolean() }, { additionalProperties: false });
 export type MatchDecisionBody = Static<typeof MatchDecisionBody>;
