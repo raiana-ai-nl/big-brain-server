@@ -200,7 +200,7 @@ slows or fails a sync.
 | Room and time | The next free slot in the slots file, one group per slot |
 | Late arrivals | Join the existing group for one of their skills (the largest), if it has room and has not started |
 | Second group | When a skill's group is full and enough new people share that skill |
-| Met someone already | A person who met one of their matches in person is not placed in a group any more. Someone already in a group stays in it |
+| Met a match one to one | Changes nothing for groups: the person is still placed and invited like anyone else, and decides whether to go |
 
 How a group is chosen, repeated until nothing changes: a waiting person joins an
 open group for one of their skills; otherwise the skill that the most waiting
@@ -553,7 +553,7 @@ pnpm test
 - payload validation, re-sent batches changing nothing, graph-version progression, same-id merging across users (never by name), owner hashes on merged nodes and relationships, content hashes kept in step with merges, conflict recording, relationship dedup, no pull endpoint
 - concurrent requests against an instrumented Relate connection (never more than one statement in flight); queue backpressure, error propagation, re-entrancy guard and drain
 - chat: only once both accepted, the same messages in order from each side, only newer ones with `after`, a push to the other person without the text, empty and oversized messages refused, strangers kept out, deleted on revoke
-- met in person: only after both accepted, the other person's graph before and after, strangers kept out, people who met left out of new groups but kept in the one they had, room status following the groups
+- met in person: only after both accepted, the other person's graph before and after, strangers kept out, people who met still placed in groups, room status following the groups
 - matches: one per pair sharing a skill or an interest (including meeting topics), scored by shared skills, interests and languages, no match on a language alone, no personal data in the push or the log, sent, failed and received logged per device, every step logged in order, the other person hidden until both accept, `MATCHED_WITH` only after both accept and never from a phone, declines never shown, strangers get 404, revoke removing one person's matches only
 - meetups: the grouping rules as a pure planner (minimum size, one group per person, late joiners, full groups, no slot left, started slots, stable result), one invite push per person and never twice, the invite read over the API, skipped, failed and confirmed invites logged per device, invalid slots file, revoke
 - notification dispatch after commit, failure without data loss, inactive and token-less devices skipped, invalid-token removal

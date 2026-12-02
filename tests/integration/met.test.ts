@@ -160,14 +160,13 @@ describe('people who met in person', () => {
     expect((await call('alice', 'GET', '/matches/unknown/graph')).statusCode).toBe(404);
   });
 
-  it('leaves people who met out of new group meetups', async () => {
+  it('still places people who met one to one in group meetups', async () => {
     await start(3);
     await aliceAndBobMet();
-    // Four people share Neo4j, but Alice and Bob have met: only two are left for a group, one short.
+    // Meeting a match changes nothing for groups: they are invited like anyone else and decide themselves.
     await join('mallory', ['Neo4j']);
-    await join('dave', ['Neo4j']);
-    expect(groups()).toEqual([]);
-    expect((await call('alice', 'GET', '/meetups')).json().meetups).toEqual([]);
+    expect(groups()[0]!.memberUids).toEqual(['uid-alice', 'uid-bob', 'uid-mallory']);
+    expect((await call('alice', 'GET', '/meetups')).json().meetups).toHaveLength(1);
   });
 
   it('still groups everyone when nobody has met yet', async () => {

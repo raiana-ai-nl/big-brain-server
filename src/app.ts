@@ -198,7 +198,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   // The venue's meeting rooms live in SQLite, with a status per room and time.
   const resources = new ResourceStore(matchStore.db);
   if (schedule) resources.sync(resourceSeeds(schedule), new Date().toISOString());
-  const meetups = new MeetupService(db, meetupStore, matching, resources, notifications, schedule, config.meetup.minSize, log);
+  const meetups = new MeetupService(db, meetupStore, resources, notifications, schedule, config.meetup.minSize, log);
   if (schedule) log.info({ slots: schedule.slots.length, minSize: config.meetup.minSize }, 'Meetups enabled');
   const meetings = new MeetingService(db, notifications, config.meetings, config.brainId, log);
   const sync = new SynchronisationService(
