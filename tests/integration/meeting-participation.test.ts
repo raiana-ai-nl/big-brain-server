@@ -21,7 +21,7 @@ function meetingBatch(deviceId: string, participant: { id: string; name: string 
       { type: 'ORGANISED', from: 'ada', to: MEETING },
       { type: 'ATTENDED', from: 'ada', to: MEETING },
       { type: 'ATTENDED', from: participant.id, to: MEETING },
-      { type: 'MATCHED_WITH', from: 'ada', to: participant.id, properties: { via: MEETING } },
+      { type: 'MET', from: 'ada', to: participant.id, properties: { via: MEETING } },
       { type: 'DISCUSSED', from: MEETING, to: 'Interest:ontology', properties: { rank: 1, frequency: 3, depth: 4 } },
       { type: 'INTERESTED_IN', from: 'ada', to: 'Interest:ontology' },
     ],

@@ -37,6 +37,8 @@ export interface DispatchSummary {
   invalidTokensRemoved: number;
   /** Devices whose push the transport accepted. */
   deliveredDeviceIds: string[];
+  /** Devices the push did not reach, with the transport's reason when it gave one. */
+  failedDevices: { deviceId: string; errorCode?: string }[];
 }
 
 interface Target {
@@ -107,10 +109,11 @@ export class NotificationService {
   }
 
   private async deliver(targets: Target[], payload: PushPayload): Promise<DispatchSummary> {
-    const summary: DispatchSummary = { attempted: targets.length, delivered: 0, failed: 0, invalidTokensRemoved: 0, deliveredDeviceIds: [] };
+    const summary: DispatchSummary = { attempted: targets.length, delivered: 0, failed: 0, invalidTokensRemoved: 0, deliveredDeviceIds: [], failedDevices: [] };
     if (targets.length === 0) return summary;
     if (!this.transport.enabled) {
       summary.failed = targets.length;
+      summary.failedDevices = targets.map((t) => ({ deviceId: t.deviceId, errorCode: 'push-disabled' }));
       this.log.debug({ event: payload.event, targets: targets.length }, 'Push transport disabled; skipping delivery');
       return summary;
     }
@@ -122,12 +125,13 @@ export class NotificationService {
     const invalid: string[] = [];
     const deviceByToken = new Map(targets.map((t) => [t.pushToken, t.deviceId]));
     for (const r of results) {
+      const deviceId = deviceByToken.get(r.token);
       if (r.ok) {
         summary.delivered++;
-        const deviceId = deviceByToken.get(r.token);
         if (deviceId) summary.deliveredDeviceIds.push(deviceId);
       } else {
         summary.failed++;
+        if (deviceId) summary.failedDevices.push({ deviceId, ...(r.errorCode ? { errorCode: r.errorCode } : {}) });
         if (r.permanentFailure) invalid.push(r.token);
       }
     }

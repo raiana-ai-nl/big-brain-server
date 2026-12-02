@@ -27,6 +27,7 @@ import { ExactDeduplicationService } from './services/deduplication.js';
 import { DeviceService } from './services/devices.js';
 import { EntityResolver } from './services/entity-resolution.js';
 import { initFirebase } from './services/firebase.js';
+import { MatchStore } from './services/match-store.js';
 import { MatchingService } from './services/matching.js';
 import { MeetingService } from './services/meetings.js';
 import { NotificationService, type PushTransport } from './services/notifications.js';
@@ -58,6 +59,7 @@ export interface AppServices {
   devices: DeviceService;
   sync: SynchronisationService;
   matching: MatchingService;
+  matchStore: MatchStore;
   notifications: NotificationService;
   meetings: MeetingService;
   access: AccessPolicy;
@@ -180,7 +182,8 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   const devices = new DeviceService(db, config.brainId, log);
   await devices.ensureBrain();
   const notifications = new NotificationService(db, push, log);
-  const matching = new MatchingService(db, notifications, log);
+  const matchStore = new MatchStore(config.matchDbPath);
+  const matching = new MatchingService(db, matchStore, notifications, log);
   const meetings = new MeetingService(db, notifications, config.meetings, config.brainId, log);
   const sync = new SynchronisationService(
     db,
@@ -208,6 +211,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   app.addHook('onClose', async () => {
     await notifications.drain(Math.min(10_000, config.shutdownTimeoutMs / 2));
     await db.close();
+    matchStore.close();
     await firebase?.close();
   });
 
@@ -234,6 +238,6 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     { prefix: '/api/v1' },
   );
 
-  const services: AppServices = { config, queue, db, devices, sync, matching, notifications, meetings, access, transcriber, topics };
+  const services: AppServices = { config, queue, db, devices, sync, matching, matchStore, notifications, meetings, access, transcriber, topics };
   return Object.assign(app, { services });
 }

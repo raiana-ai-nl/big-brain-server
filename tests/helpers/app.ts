@@ -150,8 +150,10 @@ export function batch(deviceId: string, batchId: string, overrides: Record<strin
 }
 
 /** A person with skills, the way the app's LinkedIn graph sends them. */
-export function personBatch(deviceId: string, batchId: string, person: { id: string; name: string; skills: string[] }) {
+export function personBatch(deviceId: string, batchId: string, person: { id: string; name: string; skills: string[]; languages?: string[] }) {
   const skillId = (skill: string) => `Skill:${skill.toLowerCase()}`;
+  const languageId = (language: string) => `Language:${language.toLowerCase()}`;
+  const languages = person.languages ?? [];
   return {
     deviceId,
     batchId,
@@ -160,8 +162,12 @@ export function personBatch(deviceId: string, batchId: string, person: { id: str
     nodes: [
       { id: person.id, labels: ['Person'], properties: { name: person.name, headline: `${person.name}'s headline` } },
       ...person.skills.map((skill) => ({ id: skillId(skill), labels: ['Skill'], properties: { name: skill, key: skill.toLowerCase() } })),
+      ...languages.map((l) => ({ id: languageId(l), labels: ['Language'], properties: { name: l, key: l.toLowerCase() } })),
     ],
-    relationships: person.skills.map((skill) => ({ type: 'HAS_SKILL', from: person.id, to: skillId(skill) })),
+    relationships: [
+      ...person.skills.map((skill) => ({ type: 'HAS_SKILL', from: person.id, to: skillId(skill) })),
+      ...languages.map((l) => ({ type: 'SPEAKS', from: person.id, to: languageId(l) })),
+    ],
   };
 }
 
