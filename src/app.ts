@@ -14,6 +14,7 @@ import { deviceRoutes } from './routes/devices.js';
 import { healthRoutes } from './routes/health.js';
 import { matchRoutes } from './routes/matches.js';
 import { syncRoutes } from './routes/sync.js';
+import { transcriptionRoutes } from './routes/transcriptions.js';
 import { ErrorResponse } from './schemas/common.js';
 import { Device } from './schemas/devices.js';
 import { Match } from './schemas/matches.js';
@@ -29,6 +30,7 @@ import { NotificationService, type PushTransport } from './services/notification
 import { SerialQueue } from './services/queue.js';
 import { AdditiveReconciliationService } from './services/reconciliation.js';
 import { SynchronisationService } from './services/synchronisation.js';
+import { OpenAITranscriber, type Transcriber } from './services/transcription.js';
 import type { IdentityVerifier } from './types/identity.js';
 
 export interface AppOverrides {
@@ -36,6 +38,8 @@ export interface AppOverrides {
   verifier?: IdentityVerifier;
   /** Replace FCM delivery (tests). */
   push?: PushTransport;
+  /** Replace OpenAI transcription (tests). */
+  transcriber?: Transcriber;
   /** Fastify logger option (tests pass false). */
   logger?: FastifyServerOptions['logger'];
 }
@@ -49,6 +53,7 @@ export interface AppServices {
   matching: MatchingService;
   notifications: NotificationService;
   access: AccessPolicy;
+  transcriber: Transcriber;
 }
 
 export type App = FastifyInstance & { services: AppServices };
@@ -111,10 +116,17 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     } else if ((err as FastifyError).code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
       statusCode = 413;
       code = 'PAYLOAD_TOO_LARGE';
-      message = `Request body exceeds ${config.bodyLimitBytes} bytes`;
+      message = `Request body exceeds ${request.routeOptions.bodyLimit ?? config.bodyLimitBytes} bytes`;
     } else if ((err as FastifyError).statusCode && (err as FastifyError).statusCode! < 500) {
       statusCode = (err as FastifyError).statusCode!;
-      code = statusCode === 404 ? 'NOT_FOUND' : statusCode === 401 ? 'UNAUTHENTICATED' : 'VALIDATION_FAILED';
+      code =
+        statusCode === 404
+          ? 'NOT_FOUND'
+          : statusCode === 401
+            ? 'UNAUTHENTICATED'
+            : statusCode === 415
+              ? 'UNSUPPORTED_MEDIA_TYPE'
+              : 'VALIDATION_FAILED';
       message = err.message;
     }
 
@@ -170,6 +182,11 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     log,
   );
 
+  const transcriber = overrides.transcriber ?? new OpenAITranscriber(config, log);
+  if (!transcriber.enabled) {
+    log.warn('OPENAI_API_KEY is not set: POST /api/v1/transcriptions answers 503 TRANSCRIPTION_UNAVAILABLE');
+  }
+
   let shuttingDown = false;
   app.addHook('preClose', async () => {
     shuttingDown = true;
@@ -196,10 +213,11 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
       await api.register(syncRoutes, { sync });
       await api.register(brainRoutes, { sync });
       await api.register(matchRoutes, { matching });
+      await api.register(transcriptionRoutes, { transcriber, maxAudioBytes: config.transcription.maxAudioBytes });
     },
     { prefix: '/api/v1' },
   );
 
-  const services: AppServices = { config, queue, db, devices, sync, matching, notifications, access };
+  const services: AppServices = { config, queue, db, devices, sync, matching, notifications, access, transcriber };
   return Object.assign(app, { services });
 }

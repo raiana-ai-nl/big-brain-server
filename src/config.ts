@@ -42,6 +42,20 @@ export interface AppConfig {
     allowedEmailDomains: string[];
     requireEmailVerified: boolean;
   };
+  openai: {
+    /** OPENAI_API_KEY. Optional: without it, POST /api/v1/transcriptions answers 503. Never sent to phones. */
+    apiKey: string | undefined;
+    /** OpenAI API base URL (OPENAI_BASE_URL); tests point it at a local fake. */
+    baseUrl: string;
+    /** Upper bound for one OpenAI request, in ms. */
+    timeoutMs: number;
+  };
+  transcription: {
+    /** OpenAI transcription model (OPENAI_TRANSCRIPTION_MODEL). */
+    model: string;
+    /** Largest accepted audio upload in bytes (TRANSCRIPTION_MAX_BYTES); OpenAI's own limit is 25 MB. */
+    maxAudioBytes: number;
+  };
   /** Expose Swagger UI at /docs. Defaults to true only in development. */
   apiDocsEnabled: boolean;
   /**
@@ -99,6 +113,9 @@ function list(env: Env, key: string): string[] {
     .filter((s) => s.length > 0);
 }
 
+/** OpenAI's per-request limit for audio files. */
+const OPENAI_MAX_AUDIO_BYTES = 25 * 1024 * 1024;
+
 const LOG_LEVELS: readonly LogLevel[] = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'];
 
 export function loadConfig(env: Env = process.env): AppConfig {
@@ -151,6 +168,15 @@ export function loadConfig(env: Env = process.env): AppConfig {
       allowedEmails: list(env, 'ALLOWED_EMAILS').map((e) => e.toLowerCase()),
       allowedEmailDomains: list(env, 'ALLOWED_EMAIL_DOMAINS').map((d) => d.toLowerCase().replace(/^@/, '')),
       requireEmailVerified: bool(env, 'REQUIRE_EMAIL_VERIFIED', false),
+    },
+    openai: {
+      apiKey: optStr(env, 'OPENAI_API_KEY'),
+      baseUrl: str(env, 'OPENAI_BASE_URL', 'https://api.openai.com/v1').replace(/\/+$/, ''),
+      timeoutMs: int(env, 'OPENAI_TIMEOUT_MS', 120_000, 1000, 600_000),
+    },
+    transcription: {
+      model: str(env, 'OPENAI_TRANSCRIPTION_MODEL', 'gpt-transcribe'),
+      maxAudioBytes: int(env, 'TRANSCRIPTION_MAX_BYTES', OPENAI_MAX_AUDIO_BYTES, 1024, OPENAI_MAX_AUDIO_BYTES),
     },
     apiDocsEnabled: bool(env, 'API_DOCS_ENABLED', nodeEnv === 'development'),
     debugKgViewEnabled: bool(env, 'ENABLE_DEBUG_KG_VIEW', false),

@@ -8,12 +8,15 @@ export type ErrorCode =
   | 'NOT_FOUND'
   | 'VALIDATION_FAILED'
   | 'PAYLOAD_TOO_LARGE'
+  | 'UNSUPPORTED_MEDIA_TYPE'
   | 'CONFLICT'
   | 'DEVICE_INACTIVE'
   | 'QUEUE_FULL'
   | 'SHUTTING_DOWN'
   | 'DATABASE_ERROR'
   | 'NOT_READY'
+  | 'TRANSCRIPTION_UNAVAILABLE'
+  | 'UPSTREAM_ERROR'
   | 'INTERNAL';
 
 export class AppError extends Error {

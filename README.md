@@ -7,6 +7,8 @@ with Firebase, manages their devices, merges pushed batches into an embedded
 [Relate](https://github.com/relatedb/relate) database through a single
 serialised queue, finds people who share a skill, and tells them through
 Firebase Cloud Messaging. The other person is revealed only when both accept.
+It also transcribes meeting audio for the phones with OpenAI, so the OpenAI key
+stays on the server.
 The central graph is temporary: see [Data lifecycle](#data-lifecycle-plan).
 
 - [Data lifecycle (plan)](#data-lifecycle-plan)
@@ -85,6 +87,7 @@ People's data lives on their phones. The Big Brain only holds a temporary merged
 | Matches: finding, notifying, receipts, mutual accept | [src/services/matching.ts](src/services/matching.ts) |
 | Dedup / entity resolution / reconciliation (replaceable interfaces) | [src/services/deduplication.ts](src/services/deduplication.ts), [src/services/entity-resolution.ts](src/services/entity-resolution.ts), [src/services/reconciliation.ts](src/services/reconciliation.ts) |
 | Notifications | [src/services/notifications.ts](src/services/notifications.ts) |
+| Meeting transcription (OpenAI, outside the DB queue) | [src/routes/transcriptions.ts](src/routes/transcriptions.ts), [src/services/transcription.ts](src/services/transcription.ts) |
 
 **Relate is embedded.** `@relate/relate` (1.4.0) loads Relate's native library
 (Rust, C ABI) in-process through koffi. Prebuilt binaries exist for linux x64/arm64
@@ -285,6 +288,8 @@ Set `TLS_ENABLED=false` in `.env` for plain HTTP during development, or keep TLS
 
 API docs: set `API_DOCS_ENABLED=true` (the default when `NODE_ENV=development`) and open `/docs`; the OpenAPI JSON is at `/docs/json`. Docs are off in the Docker deployment.
 
+Meeting transcription: set `OPENAI_API_KEY` in `.env` (see [Meeting transcription](#meeting-transcription)). Without it the server starts normally, logs a warning, and the transcription endpoint answers 503.
+
 Knowledge-graph debug view: set `ENABLE_DEBUG_KG_VIEW=true` (default `false`) and open `/debug/kg` in a browser. The server exports every node and relationship (`/debug/kg/graph.json`, push tokens redacted); the page loads them into an in-memory [Relate WebAssembly](https://www.npmjs.com/package/@relate/relate-wasm) database and runs your Cypher there, rendering the result with Cytoscape. The view has **no authentication** and shows all users and devices: keep it off in production.
 
 ## API
@@ -295,7 +300,7 @@ All `/api/v1` routes need `Authorization: Bearer <Firebase ID token>`. Errors al
 { "statusCode": 409, "code": "CONFLICT", "error": "Conflict", "message": "…", "requestId": "…", "details": {} }
 ```
 
-Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404, `VALIDATION_FAILED` 400, `PAYLOAD_TOO_LARGE` 413, `CONFLICT` 409, `QUEUE_FULL`/`SHUTTING_DOWN`/`NOT_READY` 503 (with `Retry-After`), `DATABASE_ERROR`/`INTERNAL` 500.
+Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404, `VALIDATION_FAILED` 400, `PAYLOAD_TOO_LARGE` 413, `UNSUPPORTED_MEDIA_TYPE` 415, `CONFLICT` 409, `QUEUE_FULL`/`SHUTTING_DOWN`/`NOT_READY` 503 (with `Retry-After`), `TRANSCRIPTION_UNAVAILABLE` 503, `UPSTREAM_ERROR` 502 or 503 (with `Retry-After`), `DATABASE_ERROR`/`INTERNAL` 500.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -313,6 +318,7 @@ Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404
 | POST | `/api/v1/matches/:id/received` | Confirm this device received the push (`{deviceId, event}`) |
 | POST | `/api/v1/matches/:id/decision` | Accept or decline (`{accept}`), final |
 | GET | `/api/v1/brain/status` | Graph version, counts, open conflicts |
+| POST | `/api/v1/transcriptions[?prompt=…]` | Transcribe one audio file (raw body, `Content-Type: audio/mp4` …) |
 
 Examples (`$TOKEN` is a Firebase ID token). For a quick manual token with an email/password user, use the Auth REST API with your **Web API key**:
 
@@ -346,6 +352,29 @@ curl --cacert certs/rootCA.pem -H "authorization: Bearer $TOKEN" https://192.168
 A match looks like `{"id":"…","status":"PENDING","myDecision":"PENDING","sharedSkills":["Mathematics"],"createdAt":"…","person":null}`. `person` becomes `{"name","headline","skills"}` when `status` is `ACCEPTED`.
 
 Payload rules: every node has an `id` (1–512 characters, unique within the batch). Labels look like `^[A-Z][A-Za-z0-9_]*$` (not `Knowledge`, `Device` or `System*`). Relationship types look like `^[A-Z][A-Z0-9_]*$` (not `REGISTERED` or `SYSTEM_*`). Property names look like `^[A-Za-z][A-Za-z0-9_]*$` and must not start with `bb_`. Property values are strings, numbers, booleans, or homogeneous lists of one of those; Relate rejects maps, nulls inside lists and mixed lists. Integer-valued numbers are stored as INTEGER. A relationship's `from` and `to` are node ids, of nodes in the same batch or already in the brain (sent earlier by any phone). Unknown request fields are stripped.
+
+### Meeting transcription
+
+`POST /api/v1/transcriptions` turns one audio file into text with OpenAI (`gpt-transcribe`). The app records a meeting in chunks of about 30 seconds and sends each one as it is recorded. The server holds `OPENAI_API_KEY`; phones only send their Firebase ID token.
+
+- **Request:** the audio file is the raw body, with its `Content-Type`: `audio/mp4` / `audio/m4a` / `audio/x-m4a` (m4a), `audio/mpeg`, `audio/wav`, `audio/webm`, `audio/ogg` or `audio/flac`. Optional `?prompt=` (up to 2000 characters) gives context, such as the end of the previous chunk's text.
+- **Response:** `{"text":"…","languages":["nl"],"model":"gpt-transcribe"}`. `languages` is what the model detected and may be empty.
+- **Limits:** `TRANSCRIPTION_MAX_BYTES` (default and maximum 25 MB, OpenAI's limit) applies to this route only; JSON routes keep `MAX_BODY_BYTES`. Calls to OpenAI time out after `OPENAI_TIMEOUT_MS` (default 120 s).
+- **Nothing is stored.** The audio goes to OpenAI and the text comes back. Neither the audio nor the text is written to the brain or the logs; the log line records only size, duration and character count.
+- **Errors:** `415 UNSUPPORTED_MEDIA_TYPE` for another content type; `400 VALIDATION_FAILED` for an empty body or audio that OpenAI rejects; `503 TRANSCRIPTION_UNAVAILABLE` when no key is set or OpenAI rejects the key (logged as an error); `503 UPSTREAM_ERROR` with OpenAI's `Retry-After` on a rate limit; `502 UPSTREAM_ERROR` with `Retry-After: 5` when OpenAI fails, times out or cannot be reached.
+- Transcription never touches Relate, so it runs outside the database queue.
+
+| Variable | Default | |
+|---|---|---|
+| `OPENAI_API_KEY` | (none) | Required for transcription. Keep it in `.env` (git-ignored); Docker passes it through `env_file`. |
+| `OPENAI_TRANSCRIPTION_MODEL` | `gpt-transcribe` | |
+| `OPENAI_TIMEOUT_MS` | `120000` | |
+| `TRANSCRIPTION_MAX_BYTES` | `26214400` | |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Tests point it at a local fake. |
+
+```bash
+curl --cacert certs/rootCA.pem -H "authorization: Bearer $TOKEN" -H 'content-type: audio/mp4' --data-binary @chunk-0001.m4a "https://192.168.1.100:8443/api/v1/transcriptions?prompt=Welcome%20everyone"
+```
 
 **Push-notification payload** (FCM `data`): `{ "event": "MATCH_FOUND", "matchId": "…" }`, with the notification text "You have a new match". Events: `MATCH_FOUND` (a new match, to both people) and `MATCH_ACCEPTED` (both accepted, to both people).
 
@@ -417,7 +446,7 @@ The smoke test covers health, readiness, 401s, registration, push, a re-push tha
 - **Matching is exact and push-driven.** Two people match only on the same `Skill` node (same id); related skills don't count. It runs after a push, so registering a `personId` for a Person already in the brain matches on the next push.
 - **Membership is per instance.** One brain (`BRAIN_ID`) per server. Anyone passing the access policy who registers a device becomes a member.
 - **FCM delivery is best-effort.** Nothing is retried; `receivedAt` stays empty for a push that never arrived.
-- **No rate limiting** beyond queue backpressure and body/batch size limits.
+- **No rate limiting** beyond queue backpressure and body/batch size limits. Any member can spend the server's OpenAI credits through `/transcriptions`; set a spending limit on the key.
 - **Relate's Node SDK has no `Database.close()`** (1.4.0). The writer lock is released when the process exits; this was verified, including after `SIGKILL`.
 
 ## Deviations from the original brief
