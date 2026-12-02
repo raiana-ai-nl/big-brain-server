@@ -357,7 +357,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
           <div class="card"><span class="file">index.ts</span><h3>Process entry</h3><p>Loads config, builds the app, listens, handles SIGTERM/SIGINT with a forced-exit timeout. Exits 78 on bad config.</p></div>
           <div class="card"><span class="file">app.ts</span><h3>buildApp()</h3><p>Creates Fastify with HTTPS, a redacting logger, request ids, error and 404 handlers, and wires every service. Accepts fakes for tests.</p></div>
           <div class="card"><span class="file">config.ts</span><h3>loadConfig()</h3><p>Parses and validates every environment variable into a typed config, or throws ConfigError.</p></div>
-          <div class="card"><span class="file">errors.ts</span><h3>AppError family</h3><p>Status code, stable error code, Retry-After. QueueFullError, ShuttingDownError, DatabaseError, and the transcription codes TRANSCRIPTION_UNAVAILABLE and UPSTREAM_ERROR.</p></div>
+          <div class="card"><span class="file">errors.ts</span><h3>AppError family</h3><p>Status code, stable error code, Retry-After. QueueFullError, ShuttingDownError, DatabaseError, and the AI codes AI_UNAVAILABLE and UPSTREAM_ERROR.</p></div>
           <div class="card"><span class="file">healthcheck.ts</span><h3>Docker probe</h3><p>Calls /health over TLS, verified against rootCA.pem, for the container HEALTHCHECK.</p></div>
         </div>
       </div>
@@ -376,6 +376,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
           <div class="card"><span class="file">routes/devices.ts</span><h3>Device endpoints</h3><p>Register, list, get, update, push token, deactivate.</p></div>
           <div class="card"><span class="file">routes/sync.ts · brain.ts</span><h3>Sync &amp; status</h3><p>Push, the brain summary, and matches (list, received, decision).</p></div>
           <div class="card"><span class="file">routes/transcriptions.ts</span><h3>Transcription endpoint</h3><p>Accepts raw audio (its own content-type parser and body limit) and returns the text. Stores nothing.</p></div>
+          <div class="card"><span class="file">routes/topics.ts</span><h3>Topics endpoint</h3><p>Takes a finished meeting's transcript and returns up to 10 ranked topics. Stores nothing.</p></div>
           <div class="card"><span class="file">schemas/*.ts</span><h3>TypeBox schemas</h3><p>One definition gives TypeScript types, runtime validation and the OpenAPI document.</p></div>
         </div>
       </div>
@@ -396,7 +397,9 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
           <div class="card db"><span class="file">database.ts</span><h3>DatabaseService</h3><p>Opens Relate, applies constraints and indexes, exposes <code>read()</code> and transactional <code>write()</code>, checkpoints on close.</p></div>
           <div class="card db"><span class="file">queue.ts</span><h3>SerialQueue</h3><p>p-queue with concurrency 1, backpressure, re-entrancy guard and drain on shutdown.</p></div>
           <div class="card out"><span class="file">firebase.ts</span><h3>Firebase adapter</h3><p>Token verification and the FCM transport (<code>sendEach</code> in chunks of 500). Emulator mode for local tests.</p></div>
-          <div class="card out"><span class="file">transcription.ts</span><h3>OpenAITranscriber</h3><p>Holds the OpenAI key and calls gpt-transcribe with a timeout, outside the database queue. Maps OpenAI failures to 400, 413, 502 or 503 and never logs audio or text.</p></div>
+          <div class="card out"><span class="file">openai.ts</span><h3>OpenAIClient</h3><p>The only door to OpenAI: holds the key, applies the timeout outside the database queue, maps failures to 400, 413, 502 or 503, never logs content.</p></div>
+          <div class="card out"><span class="file">transcription.ts</span><h3>OpenAITranscriber</h3><p>Sends one audio chunk to gpt-transcribe and returns its text.</p></div>
+          <div class="card out"><span class="file">topics.ts</span><h3>OpenAITopicExtractor</h3><p>Asks gpt-6-luna for at most 10 topics as strict JSON, depth ranked above frequency, then checks and caps the answer.</p></div>
           <div class="card out"><span class="file">notifications.ts</span><h3>NotificationService</h3><p>Sends signal-only events to devices, drops tokens FCM reports as dead, tracks in-flight sends for shutdown.</p></div>
         </div>
       </div>

@@ -43,7 +43,7 @@ export interface AppConfig {
     requireEmailVerified: boolean;
   };
   openai: {
-    /** OPENAI_API_KEY. Optional: without it, POST /api/v1/transcriptions answers 503. Never sent to phones. */
+    /** OPENAI_API_KEY. Optional: without it, the AI endpoints (transcriptions, topics) answer 503. Never sent to phones. */
     apiKey: string | undefined;
     /** OpenAI API base URL (OPENAI_BASE_URL); tests point it at a local fake. */
     baseUrl: string;
@@ -55,6 +55,12 @@ export interface AppConfig {
     model: string;
     /** Largest accepted audio upload in bytes (TRANSCRIPTION_MAX_BYTES); OpenAI's own limit is 25 MB. */
     maxAudioBytes: number;
+  };
+  topics: {
+    /** OpenAI model that extracts a meeting's topics (OPENAI_TOPICS_MODEL). */
+    model: string;
+    /** Longest accepted transcript in characters (TOPICS_MAX_TRANSCRIPT_CHARS). */
+    maxTranscriptChars: number;
   };
   /** Expose Swagger UI at /docs. Defaults to true only in development. */
   apiDocsEnabled: boolean;
@@ -177,6 +183,10 @@ export function loadConfig(env: Env = process.env): AppConfig {
     transcription: {
       model: str(env, 'OPENAI_TRANSCRIPTION_MODEL', 'gpt-transcribe'),
       maxAudioBytes: int(env, 'TRANSCRIPTION_MAX_BYTES', OPENAI_MAX_AUDIO_BYTES, 1024, OPENAI_MAX_AUDIO_BYTES),
+    },
+    topics: {
+      model: str(env, 'OPENAI_TOPICS_MODEL', 'gpt-6-luna'),
+      maxTranscriptChars: int(env, 'TOPICS_MAX_TRANSCRIPT_CHARS', 400_000, 1000, 2_000_000),
     },
     apiDocsEnabled: bool(env, 'API_DOCS_ENABLED', nodeEnv === 'development'),
     debugKgViewEnabled: bool(env, 'ENABLE_DEBUG_KG_VIEW', false),

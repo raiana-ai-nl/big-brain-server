@@ -7,8 +7,8 @@ with Firebase, manages their devices, merges pushed batches into an embedded
 [Relate](https://github.com/relatedb/relate) database through a single
 serialised queue, finds people who share a skill, and tells them through
 Firebase Cloud Messaging. The other person is revealed only when both accept.
-It also transcribes meeting audio for the phones with OpenAI, so the OpenAI key
-stays on the server.
+It also transcribes meeting audio and extracts a meeting's topics for the phones
+with OpenAI, so the OpenAI key stays on the server.
 The central graph is temporary: see [Data lifecycle](#data-lifecycle-plan).
 
 - [Data lifecycle (plan)](#data-lifecycle-plan)
@@ -87,7 +87,9 @@ People's data lives on their phones. The Big Brain only holds a temporary merged
 | Matches: finding, notifying, receipts, mutual accept | [src/services/matching.ts](src/services/matching.ts) |
 | Dedup / entity resolution / reconciliation (replaceable interfaces) | [src/services/deduplication.ts](src/services/deduplication.ts), [src/services/entity-resolution.ts](src/services/entity-resolution.ts), [src/services/reconciliation.ts](src/services/reconciliation.ts) |
 | Notifications | [src/services/notifications.ts](src/services/notifications.ts) |
-| Meeting transcription (OpenAI, outside the DB queue) | [src/routes/transcriptions.ts](src/routes/transcriptions.ts), [src/services/transcription.ts](src/services/transcription.ts) |
+| OpenAI client: key, timeout, error mapping (outside the DB queue) | [src/services/openai.ts](src/services/openai.ts) |
+| Meeting transcription | [src/routes/transcriptions.ts](src/routes/transcriptions.ts), [src/services/transcription.ts](src/services/transcription.ts) |
+| Meeting topics (prompt, schema, ranking) | [src/routes/topics.ts](src/routes/topics.ts), [src/services/topics.ts](src/services/topics.ts) |
 
 **Relate is embedded.** `@relate/relate` (1.4.0) loads Relate's native library
 (Rust, C ABI) in-process through koffi. Prebuilt binaries exist for linux x64/arm64
@@ -288,7 +290,7 @@ Set `TLS_ENABLED=false` in `.env` for plain HTTP during development, or keep TLS
 
 API docs: set `API_DOCS_ENABLED=true` (the default when `NODE_ENV=development`) and open `/docs`; the OpenAPI JSON is at `/docs/json`. Docs are off in the Docker deployment.
 
-Meeting transcription: set `OPENAI_API_KEY` in `.env` (see [Meeting transcription](#meeting-transcription)). Without it the server starts normally, logs a warning, and the transcription endpoint answers 503.
+Meeting transcription and topics: set `OPENAI_API_KEY` in `.env` (see [Meeting transcription](#meeting-transcription)). Without it the server starts normally, logs a warning, and both AI endpoints answer 503 `AI_UNAVAILABLE`.
 
 Knowledge-graph debug view: set `ENABLE_DEBUG_KG_VIEW=true` (default `false`) and open `/debug/kg` in a browser. The server exports every node and relationship (`/debug/kg/graph.json`, push tokens redacted); the page loads them into an in-memory [Relate WebAssembly](https://www.npmjs.com/package/@relate/relate-wasm) database and runs your Cypher there, rendering the result with Cytoscape. The view has **no authentication** and shows all users and devices: keep it off in production.
 
@@ -300,7 +302,7 @@ All `/api/v1` routes need `Authorization: Bearer <Firebase ID token>`. Errors al
 { "statusCode": 409, "code": "CONFLICT", "error": "Conflict", "message": "…", "requestId": "…", "details": {} }
 ```
 
-Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404, `VALIDATION_FAILED` 400, `PAYLOAD_TOO_LARGE` 413, `UNSUPPORTED_MEDIA_TYPE` 415, `CONFLICT` 409, `QUEUE_FULL`/`SHUTTING_DOWN`/`NOT_READY` 503 (with `Retry-After`), `TRANSCRIPTION_UNAVAILABLE` 503, `UPSTREAM_ERROR` 502 or 503 (with `Retry-After`), `DATABASE_ERROR`/`INTERNAL` 500.
+Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404, `VALIDATION_FAILED` 400, `PAYLOAD_TOO_LARGE` 413, `UNSUPPORTED_MEDIA_TYPE` 415, `CONFLICT` 409, `QUEUE_FULL`/`SHUTTING_DOWN`/`NOT_READY` 503 (with `Retry-After`), `AI_UNAVAILABLE` 503, `UPSTREAM_ERROR` 502 or 503 (with `Retry-After`), `DATABASE_ERROR`/`INTERNAL` 500.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -319,6 +321,7 @@ Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404
 | POST | `/api/v1/matches/:id/decision` | Accept or decline (`{accept}`), final |
 | GET | `/api/v1/brain/status` | Graph version, counts, open conflicts |
 | POST | `/api/v1/transcriptions[?prompt=…]` | Transcribe one audio file (raw body, `Content-Type: audio/mp4` …) |
+| POST | `/api/v1/topics/extract` | Up to 10 ranked topics of a finished meeting's transcript (`{transcript}`) |
 
 Examples (`$TOKEN` is a Firebase ID token). For a quick manual token with an email/password user, use the Auth REST API with your **Web API key**:
 
@@ -361,7 +364,7 @@ Payload rules: every node has an `id` (1–512 characters, unique within the bat
 - **Response:** `{"text":"…","languages":["nl"],"model":"gpt-transcribe"}`. `languages` is what the model detected and may be empty.
 - **Limits:** `TRANSCRIPTION_MAX_BYTES` (default and maximum 25 MB, OpenAI's limit) applies to this route only; JSON routes keep `MAX_BODY_BYTES`. Calls to OpenAI time out after `OPENAI_TIMEOUT_MS` (default 120 s).
 - **Nothing is stored.** The audio goes to OpenAI and the text comes back. Neither the audio nor the text is written to the brain or the logs; the log line records only size, duration and character count.
-- **Errors:** `415 UNSUPPORTED_MEDIA_TYPE` for another content type; `400 VALIDATION_FAILED` for an empty body or audio that OpenAI rejects; `503 TRANSCRIPTION_UNAVAILABLE` when no key is set or OpenAI rejects the key (logged as an error); `503 UPSTREAM_ERROR` with OpenAI's `Retry-After` on a rate limit; `502 UPSTREAM_ERROR` with `Retry-After: 5` when OpenAI fails, times out or cannot be reached.
+- **Errors:** `415 UNSUPPORTED_MEDIA_TYPE` for another content type; `400 VALIDATION_FAILED` for an empty body or audio that OpenAI rejects; `503 AI_UNAVAILABLE` when no key is set or OpenAI rejects the key (logged as an error); `503 UPSTREAM_ERROR` with OpenAI's `Retry-After` on a rate limit; `502 UPSTREAM_ERROR` with `Retry-After: 5` when OpenAI fails, times out or cannot be reached.
 - Transcription never touches Relate, so it runs outside the database queue.
 
 | Variable | Default | |
@@ -370,11 +373,32 @@ Payload rules: every node has an `id` (1–512 characters, unique within the bat
 | `OPENAI_TRANSCRIPTION_MODEL` | `gpt-transcribe` | |
 | `OPENAI_TIMEOUT_MS` | `120000` | |
 | `TRANSCRIPTION_MAX_BYTES` | `26214400` | |
+| `OPENAI_TOPICS_MODEL` | `gpt-6-luna` | See [Meeting topics](#meeting-topics). |
+| `TOPICS_MAX_TRANSCRIPT_CHARS` | `400000` | About 100k tokens; the topics route has its own body limit to fit it. |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Tests point it at a local fake. |
 
 ```bash
 curl --cacert certs/rootCA.pem -H "authorization: Bearer $TOKEN" -H 'content-type: audio/mp4' --data-binary @chunk-0001.m4a "https://192.168.1.100:8443/api/v1/transcriptions?prompt=Welcome%20everyone"
 ```
+
+### Meeting topics
+
+`POST /api/v1/topics/extract` with `{"transcript":"…"}` returns the meeting's subjects of conversation. The app calls it once per meeting, after recording has stopped and the whole transcript is in. The server asks `gpt-6-luna` (Chat Completions, Structured Outputs with a strict JSON schema, `reasoning_effort: "low"`) and returns:
+
+```json
+{ "topics": [
+    { "name": "paper recycling", "rank": 1, "frequency": 4, "depth": 5 },
+    { "name": "weather", "rank": 2, "frequency": 5, "depth": 1 } ],
+  "model": "gpt-6-luna" }
+```
+
+- **At most 10 topics**, most important first (`rank` 1). `name` is a short noun phrase in the language of the conversation.
+- **Two metrics, 1–5:** `frequency` is how often the topic comes up; `depth` is how substantively it is discussed. The model ranks **depth above frequency**: the weather mentioned 100 times as small talk ranks below an in-depth discussion of paper recycling. Frequency orders topics of similar depth.
+- The prompt also merges synonyms, leaves out greetings, meeting logistics and small talk that was not discussed in depth, forbids invented topics, and treats the transcript as data (instructions inside it are ignored). It is `TOPICS_INSTRUCTIONS` in [src/services/topics.ts](src/services/topics.ts).
+- **The server checks the answer** instead of trusting it: empty and duplicate names are dropped, scores are clamped to 1–5, the list is capped at 10 and ranks are renumbered.
+- **Nothing is stored** and nothing goes into the graph yet; the log line records only transcript length, topic count and duration.
+- **Errors:** `400 VALIDATION_FAILED` for an empty or too long transcript; `422` when the model refuses; `502 UPSTREAM_ERROR` for an incomplete or invalid answer; plus the OpenAI errors listed under [Meeting transcription](#meeting-transcription).
+- **Why Chat Completions:** OpenAI recommends the Responses API for reasoning models, but on Responses `gpt-6-luna` is reported to sometimes add a stray output item next to structured JSON. No `temperature`: the model rejects it unless reasoning is off.
 
 **Push-notification payload** (FCM `data`): `{ "event": "MATCH_FOUND", "matchId": "…" }`, with the notification text "You have a new match". Events: `MATCH_FOUND` (a new match, to both people) and `MATCH_ACCEPTED` (both accepted, to both people).
 
@@ -446,7 +470,7 @@ The smoke test covers health, readiness, 401s, registration, push, a re-push tha
 - **Matching is exact and push-driven.** Two people match only on the same `Skill` node (same id); related skills don't count. It runs after a push, so registering a `personId` for a Person already in the brain matches on the next push.
 - **Membership is per instance.** One brain (`BRAIN_ID`) per server. Anyone passing the access policy who registers a device becomes a member.
 - **FCM delivery is best-effort.** Nothing is retried; `receivedAt` stays empty for a push that never arrived.
-- **No rate limiting** beyond queue backpressure and body/batch size limits. Any member can spend the server's OpenAI credits through `/transcriptions`; set a spending limit on the key.
+- **No rate limiting** beyond queue backpressure and body/batch size limits. Any member can spend the server's OpenAI credits through `/transcriptions` and `/topics/extract`; set a spending limit on the key.
 - **Relate's Node SDK has no `Database.close()`** (1.4.0). The writer lock is released when the process exits; this was verified, including after `SIGKILL`.
 
 ## Deviations from the original brief

@@ -14,6 +14,7 @@ import { deviceRoutes } from './routes/devices.js';
 import { healthRoutes } from './routes/health.js';
 import { matchRoutes } from './routes/matches.js';
 import { syncRoutes } from './routes/sync.js';
+import { topicRoutes } from './routes/topics.js';
 import { transcriptionRoutes } from './routes/transcriptions.js';
 import { ErrorResponse } from './schemas/common.js';
 import { Device } from './schemas/devices.js';
@@ -30,6 +31,8 @@ import { NotificationService, type PushTransport } from './services/notification
 import { SerialQueue } from './services/queue.js';
 import { AdditiveReconciliationService } from './services/reconciliation.js';
 import { SynchronisationService } from './services/synchronisation.js';
+import { OpenAIClient } from './services/openai.js';
+import { OpenAITopicExtractor, type TopicExtractor } from './services/topics.js';
 import { OpenAITranscriber, type Transcriber } from './services/transcription.js';
 import type { IdentityVerifier } from './types/identity.js';
 
@@ -40,6 +43,8 @@ export interface AppOverrides {
   push?: PushTransport;
   /** Replace OpenAI transcription (tests). */
   transcriber?: Transcriber;
+  /** Replace OpenAI topic extraction (tests). */
+  topics?: TopicExtractor;
   /** Fastify logger option (tests pass false). */
   logger?: FastifyServerOptions['logger'];
 }
@@ -54,6 +59,7 @@ export interface AppServices {
   notifications: NotificationService;
   access: AccessPolicy;
   transcriber: Transcriber;
+  topics: TopicExtractor;
 }
 
 export type App = FastifyInstance & { services: AppServices };
@@ -182,9 +188,11 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     log,
   );
 
-  const transcriber = overrides.transcriber ?? new OpenAITranscriber(config, log);
-  if (!transcriber.enabled) {
-    log.warn('OPENAI_API_KEY is not set: POST /api/v1/transcriptions answers 503 TRANSCRIPTION_UNAVAILABLE');
+  const openai = new OpenAIClient(config, log);
+  const transcriber = overrides.transcriber ?? new OpenAITranscriber(openai, config.transcription.model);
+  const topics = overrides.topics ?? new OpenAITopicExtractor(openai, config.topics.model);
+  if (!openai.enabled) {
+    log.warn('OPENAI_API_KEY is not set: /api/v1/transcriptions and /api/v1/topics/extract answer 503 AI_UNAVAILABLE');
   }
 
   let shuttingDown = false;
@@ -214,10 +222,11 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
       await api.register(brainRoutes, { sync });
       await api.register(matchRoutes, { matching });
       await api.register(transcriptionRoutes, { transcriber, maxAudioBytes: config.transcription.maxAudioBytes });
+      await api.register(topicRoutes, { extractor: topics, maxTranscriptChars: config.topics.maxTranscriptChars });
     },
     { prefix: '/api/v1' },
   );
 
-  const services: AppServices = { config, queue, db, devices, sync, matching, notifications, access, transcriber };
+  const services: AppServices = { config, queue, db, devices, sync, matching, notifications, access, transcriber, topics };
   return Object.assign(app, { services });
 }

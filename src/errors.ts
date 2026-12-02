@@ -15,7 +15,7 @@ export type ErrorCode =
   | 'SHUTTING_DOWN'
   | 'DATABASE_ERROR'
   | 'NOT_READY'
-  | 'TRANSCRIPTION_UNAVAILABLE'
+  | 'AI_UNAVAILABLE'
   | 'UPSTREAM_ERROR'
   | 'INTERNAL';
 

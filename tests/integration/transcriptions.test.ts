@@ -65,11 +65,11 @@ describe('POST /api/v1/transcriptions', () => {
     expect(res.statusCode).toBe(200);
   });
 
-  it('answers 503 TRANSCRIPTION_UNAVAILABLE when no OpenAI key is configured', async () => {
+  it('answers 503 AI_UNAVAILABLE when no OpenAI key is configured', async () => {
     ctx = await createTestApp(); // the real OpenAI transcriber, without OPENAI_API_KEY
     const res = await post({ ...auth('alice'), 'content-type': 'audio/mp4' }, AUDIO);
     expect(res.statusCode).toBe(503);
-    expect(res.json()).toMatchObject({ code: 'TRANSCRIPTION_UNAVAILABLE' });
+    expect(res.json()).toMatchObject({ code: 'AI_UNAVAILABLE' });
   });
 
   it('passes upstream errors through in the standard error shape', async () => {
