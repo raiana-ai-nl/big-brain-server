@@ -245,11 +245,6 @@ export class MatchingService {
     this.log.info({ matchId }, 'Match confirmed as met in person');
   }
 
-  /** Everyone who has met a match in person: they are no longer placed in group meetups. */
-  metUids(): Set<string> {
-    return this.store.metUids();
-  }
-
   /**
    * The other person's whole graph, as their phone sent it: every node and
    * relationship they own. Only after the two met in person.

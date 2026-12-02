@@ -4,7 +4,6 @@ import type { FastifyBaseLogger } from 'fastify';
 import { notFound } from '../errors.js';
 import type { Meetup, MeetupReceived } from '../schemas/meetups.js';
 import type { DatabaseService } from './database.js';
-import type { MatchingService } from './matching.js';
 import { loadOwnedDevice } from './devices.js';
 import { planMeetups, type Slot } from './meetup-planner.js';
 import type { MeetupGroup, MeetupStore, NewMeetupEvent } from './meetup-store.js';
@@ -83,7 +82,6 @@ export class MeetupService {
   constructor(
     private readonly db: DatabaseService,
     private readonly store: MeetupStore,
-    private readonly matching: MatchingService,
     private readonly resources: ResourceStore,
     private readonly notifications: NotificationService,
     private readonly schedule: MeetupSchedule | undefined,
@@ -114,10 +112,8 @@ export class MeetupService {
     );
     // Planning and saving happen without a pause in between, so two runs cannot place a person twice.
     const now = new Date().toISOString();
-    // Whoever met one of their matches in person has what the group is for, and is left out of new groups.
-    const met = this.matching.metUids();
     const plan = planMeetups({
-      people: accounts.filter((a) => !met.has(a.uid)).map((a) => ({ uid: a.uid, skillIds: a.skills })),
+      people: accounts.map((a) => ({ uid: a.uid, skillIds: a.skills })),
       groups: this.store.groups(),
       slots: this.resources.available(now).map((slot) => ({ id: slot.id, room: slot.name, startsAt: slot.startsAt, endsAt: slot.endsAt, capacity: slot.capacity })),
       minSize: this.minSize,

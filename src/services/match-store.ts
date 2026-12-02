@@ -232,12 +232,6 @@ export class MatchStore {
     });
   }
 
-  /** Everyone who has met at least one of their matches in person. */
-  metUids(): Set<string> {
-    const rows = this.db.prepare('SELECT uid_a, uid_b FROM matches WHERE met_at IS NOT NULL').all() as Raw[];
-    return new Set(rows.flatMap((row) => [row.uid_a as string, row.uid_b as string]));
-  }
-
   /**
    * Stores a decision that is still open and logs it. `nowAccepted` is true
    * only for the write that completes the match (both accepted).
