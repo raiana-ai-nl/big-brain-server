@@ -1,5 +1,6 @@
 import { Type, type Static } from 'typebox';
 import { Identifier } from './common.js';
+import { SyncNode, SyncRelationship } from './sync.js';
 
 export const MatchDecision = Type.Union([Type.Literal('PENDING'), Type.Literal('ACCEPTED'), Type.Literal('DECLINED')]);
 export type MatchDecision = Static<typeof MatchDecision>;
@@ -28,10 +29,21 @@ export const Match = Type.Object(
     sharedLanguages: Type.Array(Type.String()),
     createdAt: Type.String(),
     person: Type.Union([MatchedPerson, Type.Null()]),
+    /** True once the two confirmed that they met in person; it unlocks GET /matches/:id/graph. */
+    met: Type.Boolean(),
   },
   { $id: 'Match' },
 );
 export type Match = Static<typeof Match>;
+
+/** The other person's whole graph, in the shape phones push: readable only after the two met in person. */
+export const MatchGraph = Type.Object({
+  /** The id of the other person's own Person node among `nodes`. */
+  personId: Type.Union([Type.String(), Type.Null()]),
+  nodes: Type.Array(SyncNode),
+  relationships: Type.Array(SyncRelationship),
+});
+export type MatchGraph = Static<typeof MatchGraph>;
 
 export const MatchList = Type.Object({ matches: Type.Array(Type.Ref('Match')) });
 export const MatchParams = Type.Object({ id: Type.String({ minLength: 1, maxLength: 64 }) });

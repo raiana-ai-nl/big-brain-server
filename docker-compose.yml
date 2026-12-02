@@ -21,6 +21,7 @@ services:
       TLS_KEY_PATH: /app/certs/server.key
       TLS_CA_PATH: /app/certs/rootCA.pem
       RELATE_DB_PATH: /data/relate
+      MEETUP_SLOTS_PATH: /app/config/meetup-slots.json
       GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase_service_account
     ports:
       # Published on all host interfaces so phones on the LAN can connect.
@@ -28,6 +29,8 @@ services:
     volumes:
       - relate-data:/data
       - ./certs:/app/certs:ro
+      # Meetup rooms and times (config/meetup-slots.json). Without that file meetups are off.
+      - ./config:/app/config:ro
     secrets:
       - firebase_service_account
     stop_grace_period: 40s

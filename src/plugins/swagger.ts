@@ -27,6 +27,7 @@ export async function registerSwagger(app: FastifyInstance, uiEnabled: boolean):
         { name: 'sync', description: 'Knowledge graph synchronisation' },
         { name: 'brain', description: 'Brain status' },
         { name: 'matches', description: 'People who share a skill with you' },
+        { name: 'meetups', description: 'Your meetup invite: room, venue and time' },
       ],
     },
   });

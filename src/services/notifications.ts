@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { DatabaseService } from './database.js';
 
-export const NOTIFICATION_EVENTS = ['MATCH_FOUND', 'MATCH_ACCEPTED'] as const;
+export const NOTIFICATION_EVENTS = ['MATCH_FOUND', 'MATCH_ACCEPTED', 'MEETUP_INVITE'] as const;
 export type NotificationEvent = (typeof NOTIFICATION_EVENTS)[number];
 
 /**
@@ -81,7 +81,7 @@ export class NotificationService {
    * Run a notification task in the background (never awaited by the request).
    * Errors are logged, not thrown. `drain()` waits for these during shutdown.
    */
-  dispatch(label: string, task: () => Promise<DispatchSummary>): void {
+  dispatch(label: string, task: () => Promise<object>): void {
     const started = Date.now();
     const p = task()
       .then((summary) => this.log.info({ notification: label, ...summary, durationMs: Date.now() - started }, 'Notification dispatched'))

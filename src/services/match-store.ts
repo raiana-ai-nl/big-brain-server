@@ -13,6 +13,7 @@ export const MATCH_EVENTS = [
   'ACCEPTED',
   'DECLINED',
   'MATCH_REVEALED',
+  'MET_CONFIRMED',
 ] as const;
 export type MatchEventName = (typeof MATCH_EVENTS)[number];
 
@@ -28,6 +29,8 @@ export interface MatchRecord {
   otherUid: string;
   /** Both uids, sorted: the order the match is stored in. */
   uids: [string, string];
+  /** The two confirmed that they met in person. Only possible once both accepted. */
+  met: boolean;
 }
 
 /** One line of the log. `notification` is set for the NOTIFICATION_* events. */
@@ -84,6 +87,7 @@ const SCHEMA = `
 const ADDED_COLUMNS: Record<string, string> = {
   shared_language_ids: "TEXT NOT NULL DEFAULT '[]'",
   score: 'INTEGER NOT NULL DEFAULT 0',
+  met_at: 'TEXT',
 };
 
 /** What two people share, and the score that follows from it. */
@@ -101,7 +105,8 @@ type Raw = Record<string, string | number | null>;
  * append-only log of what happened (`match_events`).
  */
 export class MatchStore {
-  private readonly db: DatabaseSync;
+  /** The open SQLite file, shared with the meetup store. */
+  readonly db: DatabaseSync;
 
   constructor(readonly dbPath: string) {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -160,6 +165,7 @@ export class MatchStore {
         theirs: (isA ? row.decision_b : row.decision_a) as MatchDecision,
         otherUid: (isA ? row.uid_b : row.uid_a) as string,
         uids: [row.uid_a as string, row.uid_b as string],
+        met: row.met_at !== null,
       };
     });
   }
@@ -168,6 +174,24 @@ export class MatchStore {
   pairOf(matchId: string): { uids: [string, string]; score: number } | undefined {
     const row = this.db.prepare('SELECT uid_a, uid_b, score FROM matches WHERE id = ?').get(matchId) as Raw | undefined;
     return row ? { uids: [row.uid_a as string, row.uid_b as string], score: row.score as number } : undefined;
+  }
+
+  /** Records that the two met in person, once. False when they have not both accepted (or the match is gone). */
+  markMet(matchId: string, now: string): boolean {
+    return this.atomic(() => {
+      const row = this.db.prepare('SELECT accepted_at, met_at FROM matches WHERE id = ?').get(matchId) as Raw | undefined;
+      if (!row || row.accepted_at === null) return false;
+      if (row.met_at !== null) return true;
+      this.db.prepare('UPDATE matches SET met_at = ? WHERE id = ?').run(now, matchId);
+      this.insertEvent({ matchId, event: 'MET_CONFIRMED' }, now);
+      return true;
+    });
+  }
+
+  /** Everyone who has met at least one of their matches in person. */
+  metUids(): Set<string> {
+    const rows = this.db.prepare('SELECT uid_a, uid_b FROM matches WHERE met_at IS NOT NULL').all() as Raw[];
+    return new Set(rows.flatMap((row) => [row.uid_a as string, row.uid_b as string]));
   }
 
   /**
@@ -256,16 +280,20 @@ export class MatchStore {
       .run(event.matchId, event.event, event.uid ?? null, event.deviceId ?? null, event.notification ?? null, event.detail ?? null, now);
   }
 
-  /** All statements of `fn` commit together, or none do. */
   private atomic<T>(fn: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = fn();
-      this.db.exec('COMMIT');
-      return result;
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    return atomic(this.db, fn);
+  }
+}
+
+/** All statements of `fn` commit together, or none do. */
+export function atomic<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
   }
 }

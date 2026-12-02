@@ -36,6 +36,12 @@ export interface AppConfig {
     maxNodesPerBatch: number;
     maxRelationshipsPerBatch: number;
   };
+  meetup: {
+    /** JSON file with the venue, timezone and slots (MEETUP_SLOTS_PATH). No file: meetups are off. */
+    slotsPath: string;
+    /** Fewest people who must share a skill before a group is formed. */
+    minSize: number;
+  };
   /** Identifier of the central brain served by this instance. */
   brainId: string;
   access: {
@@ -148,6 +154,10 @@ export function loadConfig(env: Env = process.env): AppConfig {
     sync: {
       maxNodesPerBatch: int(env, 'SYNC_MAX_NODES', 2000, 1, 100_000),
       maxRelationshipsPerBatch: int(env, 'SYNC_MAX_RELATIONSHIPS', 5000, 1, 100_000),
+    },
+    meetup: {
+      slotsPath: path.resolve(str(env, 'MEETUP_SLOTS_PATH', './config/meetup-slots.json')),
+      minSize: int(env, 'MEETUP_MIN_SIZE', 3, 2, 1000),
     },
     brainId,
     access: {

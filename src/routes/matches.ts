@@ -2,7 +2,7 @@ import type { FastifyPluginAsyncTypebox } from '@fastify/type-provider-typebox';
 import { Type } from 'typebox';
 import { identityOf } from '../plugins/auth.js';
 import { authErrors, security } from '../schemas/common.js';
-import { MatchDecisionBody, MatchList, MatchParams, MatchReceived, MatchReceivedBody } from '../schemas/matches.js';
+import { MatchDecisionBody, MatchGraph, MatchList, MatchParams, MatchReceived, MatchReceivedBody } from '../schemas/matches.js';
 import type { MatchingService } from '../services/matching.js';
 
 const matchRef = Type.Ref('Match');
@@ -28,6 +28,21 @@ export const matchRoutes: FastifyPluginAsyncTypebox<{ matching: MatchingService 
       schema: { tags: ['matches'], summary: 'One of your matches', security, params: MatchParams, response: { 200: matchRef, ...authErrors } },
     },
     async (request) => matching.get(identityOf(request).uid, request.params.id),
+  );
+
+  app.get(
+    '/matches/:id/graph',
+    {
+      schema: {
+        tags: ['matches'],
+        summary: "The other person's whole graph, after you two met in person",
+        description: 'Every node and relationship the other person synced, in the shape phones push. 403 until the two of you are recorded as having met.',
+        security,
+        params: MatchParams,
+        response: { 200: MatchGraph, ...authErrors },
+      },
+    },
+    async (request) => matching.otherPersonsGraph(identityOf(request).uid, request.params.id),
   );
 
   app.post(

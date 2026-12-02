@@ -1,14 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
-import { conflict, notFound } from '../errors.js';
-import type { Match, MatchDecision, MatchReceived } from '../schemas/matches.js';
+import { conflict, forbidden, notFound } from '../errors.js';
+import type { Match, MatchDecision, MatchGraph, MatchReceived } from '../schemas/matches.js';
+import type { SyncNode } from '../schemas/sync.js';
 import type { DatabaseService, Tx } from './database.js';
 import { loadOwnedDevice } from './devices.js';
 import type { MatchRecord, MatchStore, NewMatchEvent, SharedThings } from './match-store.js';
+import type { MeetupStore } from './meetup-store.js';
 import type { NotificationEvent, NotificationService, PushPayload } from './notifications.js';
+import { ownerKey, publicProperties } from './reconciliation.js';
 
-// The push carries the score but never a name: names travel only over the API.
-const ALERTS: Record<NotificationEvent, (score: number) => { title: string; body: string }> = {
+/** The two pushes about a pair match. They carry the score but never a name: names travel only over the API. */
+type MatchNotification = Exclude<NotificationEvent, 'MEETUP_INVITE'>;
+
+const ALERTS: Record<MatchNotification, (score: number) => { title: string; body: string }> = {
   MATCH_FOUND: (score) => ({ title: 'Big Brain', body: `You have a new match (score ${score})` }),
   MATCH_ACCEPTED: () => ({ title: 'Big Brain', body: 'Your match accepted' }),
 };
@@ -23,6 +28,9 @@ const RULES = [
   { kind: 'languageIds', relationship: 'SPEAKS', label: 'Language', points: 1, makesMatch: false },
 ] as const;
 
+// Stored knowledge properties are the values phones sent, without the server's own bb_* fields.
+const shared = (props: Record<string, unknown>) => publicProperties(props) as NonNullable<SyncNode['properties']>;
+
 /** Another account whose Person shares at least one Skill with the pusher, with everything the two share. */
 export type MatchCandidate = { uid: string } & SharedThings;
 
@@ -30,11 +38,14 @@ export type MatchCandidate = { uid: string } & SharedThings;
  * Finds people who share a Skill, and runs the match between them. The graph
  * only says who shares a skill and, once both accepted, who is MATCHED_WITH
  * whom. Pending matches, decisions and the log of what was sent live in SQLite.
+ * Where and when two people meet is theirs to agree on; the server only
+ * records, later, that they met.
  */
 export class MatchingService {
   constructor(
     private readonly db: DatabaseService,
     private readonly store: MatchStore,
+    private readonly meetups: MeetupStore,
     private readonly notifications: NotificationService,
     private readonly log: FastifyBaseLogger,
   ) {}
@@ -72,7 +83,7 @@ export class MatchingService {
   }
 
   /** In the background: push the event to both people's devices and log what was sent. */
-  dispatch(matchId: string, event: NotificationEvent): void {
+  dispatch(matchId: string, event: MatchNotification): void {
     this.notifications.dispatch(event, async () => {
       const { uids, score } = this.store.pairOf(matchId) ?? { uids: [], score: 0 };
       const already = new Set(this.store.sentDeviceIds(matchId, event));
@@ -137,7 +148,7 @@ export class MatchingService {
   }
 
   /** The phone confirms it received the push for this match on this device. */
-  async markReceived(uid: string, matchId: string, deviceId: string, event: NotificationEvent): Promise<MatchReceived> {
+  async markReceived(uid: string, matchId: string, deviceId: string, event: MatchNotification): Promise<MatchReceived> {
     await this.db.read('matches.received', (tx) => loadOwnedDevice(tx, uid, deviceId, { requireActive: false }));
     this.find(uid, matchId);
     const times = this.store.confirmReceived(matchId, uid, deviceId, event, new Date().toISOString());
@@ -164,10 +175,55 @@ export class MatchingService {
   }
 
   /**
-   * Revoke: removes this account's matches, their log, and the MATCHED_WITH
-   * connections of its Person. The other person's phone is not told.
+   * Records that the two people of a match met in person and trust each other.
+   * It needs both to have accepted. Nothing calls this yet: the trigger (a QR
+   * scan between the two phones) is still to be designed.
    */
-  async forget(uid: string): Promise<{ matches: number; events: number; connections: number }> {
+  confirmMet(matchId: string): void {
+    if (!this.store.pairOf(matchId)) throw notFound(`Match ${matchId} not found`);
+    if (!this.store.markMet(matchId, new Date().toISOString())) {
+      throw conflict('Two people can only be recorded as having met after both accepted the match');
+    }
+    this.log.info({ matchId }, 'Match confirmed as met in person');
+  }
+
+  /** Everyone who has met a match in person: they are no longer placed in group meetups. */
+  metUids(): Set<string> {
+    return this.store.metUids();
+  }
+
+  /**
+   * The other person's whole graph, as their phone sent it: every node and
+   * relationship they own. Only after the two met in person.
+   */
+  async otherPersonsGraph(uid: string, matchId: string): Promise<MatchGraph> {
+    const record = this.find(uid, matchId);
+    if (!record.met) throw forbidden("You can read the other person's graph only after you two have met in person");
+    const owner = ownerKey(record.otherUid);
+    return this.db.read('matches.graph', async (tx) => {
+      const person = await tx.one<{ personId: string | null }>('MATCH (u:SystemUser {uid: $uid}) RETURN u.personId AS personId', { uid: record.otherUid });
+      const nodes = await tx.query<{ id: string; labels: string[]; props: Record<string, unknown> }>(
+        'MATCH (n:Knowledge) WHERE $owner IN n.bb_owners RETURN n.bb_id AS id, labels(n) AS labels, properties(n) AS props ORDER BY id',
+        { owner },
+      );
+      const relationships = await tx.query<{ type: string; source: string; target: string; props: Record<string, unknown> }>(
+        `MATCH (a:Knowledge)-[r]->(b:Knowledge) WHERE $owner IN r.bb_owners
+         RETURN type(r) AS type, a.bb_id AS source, b.bb_id AS target, properties(r) AS props ORDER BY source, type, target`,
+        { owner },
+      );
+      return {
+        personId: person?.personId ?? null,
+        nodes: nodes.map((n) => ({ id: n.id, labels: n.labels.filter((label) => label !== 'Knowledge'), properties: shared(n.props) })),
+        relationships: relationships.map((r) => ({ type: r.type, from: r.source, to: r.target, properties: shared(r.props) })),
+      };
+    });
+  }
+
+  /**
+   * Revoke: removes this account's matches, their log, the MATCHED_WITH
+   * connections of its Person, and its place in a meetup group. Nobody else is told.
+   */
+  async forget(uid: string): Promise<{ matches: number; events: number; connections: number; meetups: number }> {
     const connections = await this.db.write('matches.forget', (tx) =>
       tx.one<{ removed: number }>(
         `MATCH (u:SystemUser {uid: $uid})
@@ -177,8 +233,9 @@ export class MatchingService {
       ),
     );
     const removed = this.store.forget(uid);
-    this.log.info({ uid, ...removed }, 'Matches forgotten');
-    return { ...removed, connections: connections?.removed ?? 0 };
+    const meetups = this.meetups.forget(uid).memberships;
+    this.log.info({ uid, ...removed, meetups }, 'Matches and meetups forgotten');
+    return { ...removed, connections: connections?.removed ?? 0, meetups };
   }
 
   /** Both accepted: the only match fact the knowledge graph holds. */
@@ -232,6 +289,7 @@ export class MatchingService {
       person: person
         ? { name: person.name ?? null, headline: person.headline ?? null, skills: person.skills.filter((s): s is string => typeof s === 'string').sort() }
         : null,
+      met: record.met,
     };
   }
 }
