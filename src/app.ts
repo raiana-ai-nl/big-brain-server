@@ -15,6 +15,7 @@ import { healthRoutes } from './routes/health.js';
 import { matchRoutes } from './routes/matches.js';
 import { meetupRoutes } from './routes/meetups.js';
 import { joinLinkRoutes, meetingRoutes } from './routes/meetings.js';
+import { statusRoutes } from './routes/status.js';
 import { syncRoutes } from './routes/sync.js';
 import { topicRoutes } from './routes/topics.js';
 import { transcriptionRoutes } from './routes/transcriptions.js';
@@ -38,6 +39,7 @@ import { MeetingService } from './services/meetings.js';
 import { NotificationService, type PushTransport } from './services/notifications.js';
 import { SerialQueue } from './services/queue.js';
 import { AdditiveReconciliationService } from './services/reconciliation.js';
+import { StatusService } from './services/status.js';
 import { SynchronisationService } from './services/synchronisation.js';
 import { OpenAIClient } from './services/openai.js';
 import { OpenAITopicExtractor, type TopicExtractor } from './services/topics.js';
@@ -73,6 +75,7 @@ export interface AppServices {
   access: AccessPolicy;
   transcriber: Transcriber;
   topics: TopicExtractor;
+  status: StatusService;
 }
 
 export type App = FastifyInstance & { services: AppServices };
@@ -213,6 +216,8 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     log,
   );
 
+  const status = new StatusService(db, matchStore, config.brainId);
+
   const openai = new OpenAIClient(config, log);
   const transcriber = overrides.transcriber ?? new OpenAITranscriber(openai, config.transcription.model);
   const topics = overrides.topics ?? new OpenAITopicExtractor(openai, config.topics.model);
@@ -236,6 +241,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   await registerSwagger(app, config.apiDocsEnabled);
   await app.register(authPlugin, { verifier, access });
   await app.register(joinLinkRoutes, { meetings });
+  await app.register(statusRoutes, { status });
   await app.register(healthRoutes, { db, queue, notifications, isShuttingDown: () => shuttingDown });
   if (config.debugKgViewEnabled) {
     log.warn('ENABLE_DEBUG_KG_VIEW is on: the entire knowledge graph is served UNAUTHENTICATED at /debug/kg. Disable it in production.');
@@ -256,6 +262,6 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     { prefix: '/api/v1' },
   );
 
-  const services: AppServices = { config, queue, db, devices, sync, matching, matchStore, meetups, meetupStore, resources, notifications, meetings, access, transcriber, topics };
+  const services: AppServices = { config, queue, db, devices, sync, matching, matchStore, meetups, meetupStore, resources, notifications, meetings, access, transcriber, topics, status };
   return Object.assign(app, { services });
 }
