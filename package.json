@@ -16,7 +16,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "certs": "./scripts/generate-certs.sh",
-    "smoke": "node scripts/smoke-test.mjs"
+    "smoke": "node scripts/smoke-test.mjs",
+    "db:pull": "./scripts/db-pull.sh",
+    "db:push": "./scripts/db-push.sh"
   },
   "packageManager": "pnpm@12.23.0",
   "dependencies": {

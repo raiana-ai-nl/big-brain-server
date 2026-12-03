@@ -2,22 +2,26 @@
  * The public live status board served at GET /. One self-contained page: it
  * polls ./status.json every 10 seconds and animates the changes. Everything
  * (word-cloud layout included) runs in the browser without third-party
- * scripts; the web fonts are optional and fall back to system fonts. Colours
- * and type follow the Big Brain app (big-brain/src/features/onboarding/theme.ts).
+ * scripts; the web fonts are optional and fall back to system fonts. Branding,
+ * colours and type follow Braive (the mark lives in ./brand.ts).
  *
  * Written as String.raw: the page must not contain backticks or "${".
  */
-export const STATUS_PAGE_HTML = String.raw`<!doctype html>
+import { BRAIVE_MARK_SVG } from './brand.js';
+
+const PAGE = String.raw`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Big Brain · Live</title>
+<title>Braive · Live</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<meta name="theme-color" content="#eef0f4">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&family=Space+Grotesk:wght@600&display=swap">
 <style>
-/* The Big Brain app's design identity (big-brain/src/features/onboarding/theme.ts) */
+/* Braive design identity: brand colours, Space Grotesk / Inter / JetBrains Mono */
 :root {
   --background: #eef0f4;
   --surface: #fbfbfd;
@@ -65,16 +69,18 @@ body {
 /* Header */
 .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .brand { display: flex; align-items: center; gap: clamp(12px, 1.2vw, 20px); min-width: 0; }
-.logo { width: clamp(46px, 3.6vw, 64px); height: clamp(46px, 3.6vw, 64px); flex: none; border-radius: 30%; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow); padding: 6px; }
-.logo .dot { animation: node 3.2s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
-.logo .dot:nth-of-type(2) { animation-delay: -.6s; }
-.logo .dot:nth-of-type(3) { animation-delay: -1.2s; }
-.logo .dot:nth-of-type(4) { animation-delay: -1.8s; }
-.logo .dot:nth-of-type(5) { animation-delay: -2.4s; }
-@keyframes node { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.3); } }
+.logo { width: clamp(76px, 5.6vw, 108px); height: clamp(76px, 5.6vw, 108px); flex: none; overflow: visible; }
+/* The mark breathes: its nodes pulse in turn around the brain, the match cell glows */
+.logo .node { animation: node 3.9s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
+.logo .node:nth-of-type(3n+2) { animation-delay: -1.3s; }
+.logo .node:nth-of-type(3n) { animation-delay: -2.6s; }
+.logo .match { animation: match 2.6s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
+@keyframes node { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.35); } }
+@keyframes match { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .75; transform: scale(1.12); } }
+.wordmark { font-family: var(--display); font-weight: 600; letter-spacing: -.035em; color: #121826; }
 .date { font-family: var(--mono); font-size: clamp(11px, .8vw, 14px); color: var(--muted); }
-h1 { font-family: var(--display); font-weight: 600; font-size: clamp(28px, 2.6vw, 48px); line-height: 1.05; letter-spacing: -.025em; color: var(--ink); margin-top: 2px; }
-h1 span { color: var(--muted); }
+h1 { font-family: var(--display); font-weight: 600; font-size: clamp(32px, 3vw, 58px); line-height: 1.05; letter-spacing: -.025em; color: var(--ink); margin-top: 2px; }
+h1 .suffix { color: var(--muted); letter-spacing: -.025em; }
 .hottest { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .hottest .tag { font-size: clamp(12px, .9vw, 15px); color: var(--muted); white-space: nowrap; }
 .chip {
@@ -208,10 +214,14 @@ h1 span { color: var(--muted); }
 @media (max-width: 520px) {
   .app { padding: 16px; }
   .ago, .hottest .tag { display: none; }
+  /* Braive's small mark: thicker cells, no coloured nodes */
+  .logo { width: 56px; height: 56px; }
+  .logo g { stroke-width: 1.5; }
+  .logo .node { display: none; }
   .panel { height: 64vh; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .logo .dot, .pill::before, .w.hottest > b::before { animation: none; }
+  .logo .node, .logo .match, .pill::before, .w.hottest > b::before { animation: none; }
   .w { transition-duration: .01s; }
   .gn .ripple { animation: none; }
 }
@@ -221,22 +231,10 @@ h1 span { color: var(--muted); }
 <div class="app">
   <header class="top">
     <div class="brand">
-      <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
-        <g stroke="#cdd2dc" stroke-width="1.4">
-          <line x1="24" y1="24" x2="10" y2="13"/><line x1="24" y1="24" x2="37" y2="10"/><line x1="24" y1="24" x2="40" y2="29"/>
-          <line x1="24" y1="24" x2="29" y2="40"/><line x1="24" y1="24" x2="9" y2="33"/>
-        </g>
-        <circle class="dot" cx="10" cy="13" r="3.6" fill="#12a07c"/>
-        <circle class="dot" cx="37" cy="10" r="3.6" fill="#7b5cc4"/>
-        <circle class="dot" cx="40" cy="29" r="3.6" fill="#d98a2b"/>
-        <circle class="dot" cx="29" cy="40" r="3.6" fill="#c4477b"/>
-        <circle class="dot" cx="9" cy="33" r="3.6" fill="#7b5cc4"/>
-        <circle cx="24" cy="24" r="8.5" fill="#f1f3f7"/>
-        <circle cx="24" cy="24" r="7" fill="#3f6fdc"/>
-      </svg>
+      <!--BRAIVE_MARK-->
       <div style="min-width:0">
         <p class="date" id="date"></p>
-        <h1>Big Brain <span>live</span></h1>
+        <h1><span class="wordmark">braive</span> <span class="suffix">live</span></h1>
       </div>
     </div>
     <div class="hottest">
@@ -833,3 +831,6 @@ h1 span { color: var(--muted); }
 </body>
 </html>
 `;
+
+/** The page with the Braive mark in its header. */
+export const STATUS_PAGE_HTML = PAGE.replace('<!--BRAIVE_MARK-->', BRAIVE_MARK_SVG);
