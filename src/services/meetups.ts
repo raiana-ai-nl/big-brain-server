@@ -89,6 +89,8 @@ export class MeetupService {
     private readonly notifications: NotificationService,
     private readonly schedule: MeetupSchedule | undefined,
     private readonly minSize: number,
+    /** Most tables one person is invited to. */
+    private readonly maxPerPerson: number,
     private readonly log: FastifyBaseLogger,
     /** The agent's memory: with it, similar skills and interests count as one subject for a table. */
     private readonly memory?: AgentMemory,
@@ -129,6 +131,7 @@ export class MeetupService {
       groups: this.store.groups(),
       slots: this.resources.available(now).map((slot) => ({ id: slot.id, room: slot.name, startsAt: slot.startsAt, endsAt: slot.endsAt, capacity: slot.capacity })),
       minSize: this.minSize,
+      maxGroups: this.maxPerPerson,
       now,
     });
     const newGroups = plan.newGroups.map((group) => ({ ...group, id: randomUUID(), venue: schedule.venue }));
@@ -171,10 +174,9 @@ export class MeetupService {
     return new Map(rows.map((row) => [row.id, row.name ?? row.id]));
   }
 
-  /** The caller's meetup invite, with the room and time. Empty until they are placed in a group. */
+  /** The caller's meetup invites, with the room and time. Empty until they are placed in a group. */
   async list(uid: string): Promise<Meetup[]> {
-    const group = this.store.groupOf(uid);
-    return group ? [await this.view(group, uid)] : [];
+    return Promise.all(this.store.groupsOf(uid).map((group) => this.view(group, uid)));
   }
 
   /** Every meetup there is, oldest first: the caller's own (`recommended`) and the ones set up for other people. */
@@ -200,7 +202,7 @@ export class MeetupService {
   async markReceived(uid: string, meetupId: string, deviceId: string): Promise<MeetupReceived> {
     await this.db.read('meetups.received', (tx) => loadOwnedDevice(tx, uid, deviceId, { requireActive: false }));
     // 404 for a meetup the caller is not in, so its existence is not revealed.
-    if (this.store.groupOf(uid)?.id !== meetupId) throw notFound(`Meetup ${meetupId} not found`);
+    if (!this.store.groupsOf(uid).some((group) => group.id === meetupId)) throw notFound(`Meetup ${meetupId} not found`);
     const times = this.store.confirmReceived(meetupId, uid, deviceId, new Date().toISOString());
     if (!times) throw notFound(`No meetup invite was sent to device ${deviceId}`);
     return { deviceId, ...times };

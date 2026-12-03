@@ -49,6 +49,8 @@ export interface AppConfig {
     slotsPath: string;
     /** Fewest people who must share a skill before a group is formed. */
     minSize: number;
+    /** Most tables one person is invited to (MEETUP_MAX_PER_PERSON). Never two at the same time. */
+    maxPerPerson: number;
   };
   /** JSON file with the events and which one is on now (EVENTS_PATH). No file: matches carry no event. */
   eventsPath: string;
@@ -220,6 +222,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     meetup: {
       slotsPath: path.resolve(str(env, 'MEETUP_SLOTS_PATH', './config/meetup-slots.json')),
       minSize: int(env, 'MEETUP_MIN_SIZE', 3, 2, 1000),
+      maxPerPerson: int(env, 'MEETUP_MAX_PER_PERSON', 3, 1, 20),
     },
     eventsPath: path.resolve(str(env, 'EVENTS_PATH', './config/events.json')),
     brainId,

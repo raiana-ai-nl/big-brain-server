@@ -91,8 +91,8 @@ type Raw = Record<string, string | number | null>;
 
 /**
  * Meetup groups in the same SQLite file as the matches: which skill and slot
- * a group has (`meetup_groups`), who is in it (`meetup_members`: invited to one
- * group at most, free to join others) and an append-only log of what happened (`meetup_events`).
+ * a group has (`meetup_groups`), who is in it (`meetup_members`: invited to a few
+ * groups, free to join others) and an append-only log of what happened (`meetup_events`).
  */
 export class MeetupStore {
   constructor(private readonly db: DatabaseSync) {
@@ -150,12 +150,14 @@ export class MeetupStore {
     }));
   }
 
-  /** The group this account was invited to, if any. */
-  groupOf(uid: string): MeetupGroup | undefined {
-    return this.groups().find((group) => group.memberUids.includes(uid));
+  /** The groups this account was invited to, the earliest one first. */
+  groupsOf(uid: string): MeetupGroup[] {
+    return this.groups()
+      .filter((group) => group.memberUids.includes(uid))
+      .sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.id.localeCompare(b.id));
   }
 
-  /** Creates the groups and adds the members in one step. A person already in a group is left where they are. */
+  /** Creates the groups and adds the members in one step. Someone already invited to a group is not added to it twice. */
   place(
     newGroups: { id: string; skillId: string; slot: Slot; venue: string; uids: string[] }[],
     joins: { groupId: string; uid: string }[],
@@ -164,7 +166,7 @@ export class MeetupStore {
     return atomic(this.db, () => {
       const placed: { groupId: string; uid: string }[] = [];
       const add = (groupId: string, uid: string) => {
-        if (this.db.prepare('SELECT 1 FROM meetup_members WHERE uid = ? AND invited = 1').get(uid)) return;
+        if (this.db.prepare('SELECT 1 FROM meetup_members WHERE uid = ? AND group_id = ? AND invited = 1').get(uid, groupId)) return;
         // Someone who had joined this group on their own becomes invited and keeps their answer.
         this.db
           .prepare('INSERT INTO meetup_members (uid, group_id, joined_at) VALUES (?, ?, ?) ON CONFLICT (uid, group_id) DO UPDATE SET invited = 1')

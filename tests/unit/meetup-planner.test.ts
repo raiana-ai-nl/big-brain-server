@@ -134,6 +134,38 @@ describe('meetup planner', () => {
     });
   });
 
+  describe('with several groups per person', () => {
+    const at = (id: string, hour: string): Slot => ({ id, room: `Room ${id}`, startsAt: `2026-12-05T${hour}:00:00.000Z`, endsAt: `2026-12-05T${hour}:30:00.000Z`, capacity: 8 });
+    const many = (people: PlannerPerson[], groups: PlannerGroup[], slots: Slot[], maxGroups: number) => planMeetups({ people, groups, slots, minSize: 2, now: NOW, maxGroups });
+
+    it('gives each person a group per shared skill, at different times, up to the limit', () => {
+      const people = [person('a', 's1', 's2', 's3'), person('b', 's1', 's2', 's3')];
+      const result = many(people, [], [at('x', '09'), at('y', '09'), at('z', '10'), at('w', '11')], 2);
+      // Two groups each, not three; the second room at nine is skipped because both are busy then.
+      expect(result.newGroups.map((g) => [g.skillId, g.slot.id, g.uids])).toEqual([
+        ['s1', 'x', ['a', 'b']],
+        ['s2', 'z', ['a', 'b']],
+      ]);
+    });
+
+    it('lets someone with a group join another one for a different skill, but not one at the same time or for the same skill', () => {
+      const existing = [
+        group('g1', 's1', ['a', 'b'], 8, '2026-12-05T09:00:00.000Z'),
+        group('g2', 's2', ['c', 'd'], 8, '2026-12-05T09:00:00.000Z'),
+        group('g3', 's3', ['c', 'd'], 8, '2026-12-05T10:00:00.000Z'),
+        group('g4', 's1', ['e', 'f'], 8, '2026-12-05T11:00:00.000Z'),
+      ];
+      const result = many([person('a', 's1', 's2', 's3')], existing, [], 3);
+      // g2 clashes with a's own group, g4 is for a skill a already has a group for: only g3 is left.
+      expect(result.joins).toEqual([{ groupId: 'g3', uid: 'a' }]);
+    });
+
+    it('still places nobody twice in the same group', () => {
+      const existing = [group('g1', 's1', ['a', 'b'])];
+      expect(many([person('a', 's1'), person('b', 's1')], existing, [at('x', '10')], 3)).toEqual({ joins: [], newGroups: [], noSlotLeft: [] });
+    });
+  });
+
   it('gives the same plan for the same people in any order', () => {
     const people = [person('u3', 'rust', 'neo4j'), person('u1', 'neo4j'), person('u2', 'neo4j', 'rust'), person('u4', 'rust'), person('u5', 'rust')];
     expect(plan([...people].reverse())).toEqual(plan(people));

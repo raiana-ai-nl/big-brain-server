@@ -195,7 +195,7 @@ slows or fails a sync.
 | Rule | Value |
 |---|---|
 | Who is grouped | Accounts whose `Person` has a `Skill` or an `Interest`, grouped by one shared skill or interest. The invite names it in `skill` or in `interest`; the other is null |
-| Groups per person | Invited to one. Once placed, a person is never moved, so nobody gets a cancellation |
+| Groups per person | Invited to at most `MEETUP_MAX_PER_PERSON` (default 3), each for a different subject and never two at the same time; `GET /meetups` returns them all, earliest first. Once placed, a person is never moved, so nobody gets a cancellation |
 | Smallest group | `MEETUP_MIN_SIZE` people (default 3) |
 | Largest group | The slot's `capacity` (default 8) |
 | Answer | `PENDING` until the person sends `{"going": true}` or `{"going": false}`. They may change it until the meetup starts (409 after). Kept per person in `meetup_members` (`decision`, `decided_at`) and logged as `GOING` / `NOT_GOING` in `meetup_events`. Not going does not take the person out of the group or free the seat. A person may also say they go to a meetup they were not invited to (from `GET /meetups/all`), while it has a free seat (409 when full); that is a `meetup_members` row with `invited = 0`, and they keep their own invite |

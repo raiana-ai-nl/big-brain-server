@@ -120,9 +120,11 @@ describe('meetups', () => {
     await join('alice', ['Neo4j'], { interests: ['Ontology'] });
     await join('mallory', ['Cobol'], { interests: ['Ontology'] });
     await join('bob', ['Neo4j'], { interests: ['Ontology'] });
-    // Alice and Mallory were placed on the interest first; Bob joins them, since Alice is no longer free for a skill group.
-    expect(groups()).toHaveLength(1);
+    // Alice and Mallory were placed on the interest first; Bob joins them there.
     expect(groups()[0]).toMatchObject({ skillId: 'Interest:ontology', memberUids: ['uid-alice', 'uid-mallory', 'uid-bob'] });
+    // Alice and Bob also share a skill, so they get a second table for it, at another time.
+    expect(groups()).toHaveLength(2);
+    expect(groups()[1]).toMatchObject({ skillId: 'Skill:neo4j', slotId: 'b1', memberUids: ['uid-alice', 'uid-bob'] });
   });
 
   it('records each person\'s answer, and counts invited, going, not going and pending', async () => {
@@ -346,14 +348,40 @@ describe('meetups', () => {
     expect((await meetupsOf('alice'))[0].people).toBe(3);
   });
 
-  it('never invites anyone twice, however often they sync', async () => {
+  it('never invites anyone twice to the same table, however often they sync', async () => {
     await start();
     await join('alice', ['Neo4j']);
     await join('bob', ['Neo4j']);
-    await join('alice', ['Neo4j', 'Rust'], { batchId: 'b2' });
-    await join('bob', ['Neo4j', 'Rust'], { batchId: 'b2' });
+    await join('alice', ['Neo4j'], { batchId: 'b2' });
+    await join('bob', ['Neo4j'], { batchId: 'b2' });
     expect(groups()).toHaveLength(1);
     expect(invites().map((s) => s.tokens).flat()).toHaveLength(2);
+  });
+
+  it('invites a person to more tables for other subjects, up to the limit and never two at the same time', async () => {
+    const slot = (id: string, start: string, end: string) => ({ id, room: `Room ${id}`, start: `2099-06-01T${start}`, end: `2099-06-01T${end}` });
+    // Two rooms at ten, then one each at eleven, twelve and one.
+    const schedule = { ...SCHEDULE, slots: [slot('a', '10:00', '10:30'), slot('b', '10:00', '10:30'), slot('c', '11:00', '11:30'), slot('d', '12:00', '12:30'), slot('e', '13:00', '13:30')] };
+    await start({ schedule });
+    await join('alice', ['Neo4j', 'Rust', 'Figma', 'Cobol']);
+    await join('bob', ['Neo4j', 'Rust', 'Figma', 'Cobol']);
+
+    const mine = (await meetupsOf('alice')) as { id: string; skill: string; room: string; startsAt: string; recommended: boolean }[];
+    // Four shared skills, but three tables each: the limit.
+    expect(mine).toHaveLength(3);
+    expect(mine.every((m) => m.recommended)).toBe(true);
+    expect(new Set(mine.map((m) => m.skill)).size).toBe(3);
+    // The second room at ten stays empty for them: nobody sits at two tables at once.
+    expect(mine.map((m) => m.room)).toEqual(['Room a', 'Room c', 'Room d']);
+    expect(new Set(mine.map((m) => m.startsAt)).size).toBe(3);
+    // One push per table and person, and each table is answered on its own.
+    expect(invites().map((s) => s.tokens).flat()).toHaveLength(6);
+    await call('alice', 'POST', `/meetups/${mine[0]!.id}/decision`, { going: true });
+    expect((await meetupsOf('alice')).map((m: { myDecision: string }) => m.myDecision)).toEqual(['GOING', 'PENDING', 'PENDING']);
+
+    await join('alice', ['Neo4j', 'Rust', 'Figma', 'Cobol'], { batchId: 'b2' });
+    expect(groups()).toHaveLength(3);
+    expect(invites().map((s) => s.tokens).flat()).toHaveLength(6);
   });
 
   it('waits until enough people share a skill', async () => {
