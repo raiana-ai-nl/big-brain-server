@@ -126,6 +126,20 @@ below, so the demo video shows it instead. The judges' setup above exercises the
 - **Agent memory:** the matching agent keeps its findings and its LangGraph checkpoints in a second Relate store.
 - **In the browser:** `/debug/kg` renders the whole graph with Relate WebAssembly (`@relate/relate-wasm`).
 
+### Which storage mode, and why
+
+Relate can keep a store in memory, in a directory (WAL plus Parquet shards, the default) or in a single
+`.rl` file. Braive uses each mode where it fits:
+
+| Where | Mode | Why |
+|---|---|---|
+| Phone app (`user-data.rl` in Application Support) | **Single file** | The store holds one person's own graph, and the app is its only writer. One file is one unit for the phone: the iOS backup includes it whole, one data-protection class covers it, and removing the person's data means deleting one file. There are no sidecar files or folders to keep in step. "Your graph is one file on your own phone" is also the privacy promise the app makes. |
+| Big Brain server (`/data/relate`) and agent memory (`/data/agent-memory`) | **Directory** | A long-running service on a Docker volume that merges everyone's pushes. In a directory, the WAL segments, Parquet shards and `manifest.json` are ordinary files you can inspect, `tar` for a backup (see [Persistence and backups](#persistence-and-backups)) or turn into a portable `.rl` file with `relate clone`. A directory store is also the one that Relate's live read-only follow mode (`--read-only=live`) can attach to while the server writes. |
+| `/debug/kg` in the browser | **In-memory** | A throwaway copy: each page load fills a fresh in-memory store from `/debug/kg/graph.json`. The server stays the source of truth, so losing the copy costs nothing. |
+
+In-memory is never used for real data, because everything in it is gone when the process exits. The
+tests also use real temporary stores on disk, so they exercise the same persistence as production.
+
 ## Data lifecycle (plan)
 
 > **Status:** agreed with the team, not built yet. Today the server keeps
