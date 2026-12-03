@@ -12,6 +12,14 @@ export interface Refusal {
 }
 const refuse = (error: string): Refusal => ({ error });
 
+/** A meetup table of one run, by the code the model sees ("T1"). */
+export interface TableRef {
+  groupId: string;
+  subject: string;
+  alsoCovers: string[];
+  memberUids: string[];
+}
+
 /** The people of one run, by the code the model sees ("P", "C1"). The model never gets an account id or a name. */
 export type Refs = Map<string, string>;
 
@@ -50,6 +58,7 @@ export class Toolbox {
     private readonly refs: Refs,
     /** Why code picked each candidate, by ref. */
     private readonly reasons: Map<string, string[]> = new Map(),
+    private readonly tables: Map<string, TableRef> = new Map(),
   ) {}
 
   private uid(ref: string): string | undefined {
@@ -62,6 +71,10 @@ export class Toolbox {
   async getProfile(ref: string): Promise<object | Refusal> {
     const uid = this.uid(ref);
     if (!uid) return refuse(`Unknown person "${ref}". Use one of: ${[...this.refs.keys()].join(', ')}`);
+    return this.profile(uid, ref);
+  }
+
+  private profile(uid: string, ref: string): Promise<object | Refusal> {
     return this.deps.db.read('agent.profile', async (tx) => {
       const person = await tx.one<{ name: string | null; headline: string | null; summary: string | null }>(
         'MATCH (u:SystemUser {uid: $uid}) MATCH (p:Knowledge {bb_id: u.personId}) RETURN p.name AS name, p.headline AS headline, p.summary AS summary',
@@ -103,6 +116,37 @@ export class Toolbox {
         whyPicked: [...(this.reasons.get(refA.toUpperCase()) ?? []), ...(this.reasons.get(refB.toUpperCase()) ?? [])],
       };
     });
+  }
+
+  // ---- Meetup tables ------------------------------------------------------
+
+  /** A table's subject and the profiles of the people invited to it, as M1, M2, …. */
+  async getTableMembers(tableRef: string): Promise<object | Refusal> {
+    const table = this.tables.get(tableRef.trim().toUpperCase());
+    if (!table) return refuse(`Unknown table "${tableRef}". Use one of: ${[...this.tables.keys()].join(', ')}`);
+    const members = [];
+    for (const [i, uid] of table.memberUids.entries()) members.push(await this.profile(uid, `M${i + 1}`));
+    return { table: tableRef, subject: table.subject, alsoCovers: table.alsoCovers, members };
+  }
+
+  /** What a table will talk about, talking points, and what its people can share with each other. Nobody is named. */
+  async saveTableNote(tableRef: string, note: { description: string; topics: string[]; shares: string[] }): Promise<{ saved: true } | Refusal> {
+    const table = this.tables.get(tableRef.trim().toUpperCase());
+    if (!table) return refuse(`Unknown table "${tableRef}". Use one of: ${[...this.tables.keys()].join(', ')}`);
+    const clean = (value: string) => value.replace(/\s+/g, ' ').trim();
+    const description = clean(note.description ?? '');
+    const topics = (note.topics ?? []).map(clean).filter(Boolean);
+    const shares = (note.shares ?? []).map(clean).filter(Boolean);
+    if (!description || description.length > MAX_DESCRIPTION) return refuse(`description must be 1 to ${MAX_DESCRIPTION} characters`);
+    if (topics.length < 3 || topics.length > 5 || topics.some((topic) => topic.length > 60)) return refuse('give 3 to 5 topics, each at most 60 characters');
+    if (shares.length < 1 || shares.length > 5 || shares.some((share) => share.length > 140)) return refuse('give 1 to 5 shares, each at most 140 characters');
+    const all = [description, ...topics, ...shares].join(' ').toLowerCase();
+    if (/\bm\d+\b/i.test(all)) return refuse('do not use the member codes (M1, M2): write "someone here" instead');
+    const { words } = await this.privateWords(table.memberUids);
+    const found = words.filter((word) => all.includes(word.toLowerCase()));
+    if (found.length > 0) return refuse(`this names ${found.map((w) => `"${w}"`).join(', ')}. Do not name people, companies or schools: say "someone here works at a regulatory software company".`);
+    await this.deps.memory.saveTableNote(table.groupId, { description, topics, shares, members: table.memberUids.length, model: this.deps.model, at: new Date().toISOString() });
+    return { saved: true };
   }
 
   // ---- Agent memory: similar names ----------------------------------------

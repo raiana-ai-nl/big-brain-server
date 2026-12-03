@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { Toolbox } from '../../src/services/agent-tools.js';
+import type { AgentRunner, AgentTask } from '../../src/services/match-agent.js';
 import { auth, createTestApp, personBatch, registerDevice, tempDir, USERS, type TestContext } from '../helpers/app.js';
 
 type User = keyof typeof USERS;
@@ -22,13 +24,14 @@ describe('meetups', () => {
   });
 
   /** An app with a slots file; groups form from two people on, unless the test says otherwise. */
-  async function start(options: { schedule?: object | null; minSize?: number } = {}) {
+  async function start(options: { schedule?: object | null; minSize?: number; agent?: AgentRunner } = {}) {
     const dir = tempDir();
     const slotsPath = path.join(dir, 'slots.json');
     if (options.schedule !== null) fs.writeFileSync(slotsPath, JSON.stringify(options.schedule ?? SCHEDULE));
     ctx = await createTestApp({
       dbPath: path.join(dir, 'relate'),
       env: { MEETUP_SLOTS_PATH: slotsPath, MEETUP_MIN_SIZE: String(options.minSize ?? 2) },
+      ...(options.agent ? { agent: options.agent } : {}),
     });
   }
 
@@ -86,6 +89,10 @@ describe('meetups', () => {
         going: 0,
         notGoing: 0,
         pending: 2,
+        coveredTopics: [],
+        description: null,
+        topics: [],
+        shares: [],
       },
     ]);
     expect((await meetupsOf('bob'))[0].id).toBe(group!.id);
@@ -234,6 +241,95 @@ describe('meetups', () => {
     expect(store.decisions('g2')).toEqual([{ uid: 'uid-alice', decision: 'GOING', invited: false }]);
     db.close();
     ctx = await createTestApp();
+  });
+
+  describe('with the agent', () => {
+    /** Stands in for the model: links the names a test gives it and describes every table it is handed. */
+    class ScriptedAgent implements AgentRunner {
+      readonly enabled = true;
+      readonly model = 'scripted';
+      readonly tasks: AgentTask[] = [];
+      links: Record<string, string[]> = {};
+      note = { description: 'A table for people who work with graph databases.', topics: ['Graph RAG', 'Modelling', 'Query tips'], shares: ['Someone here has run a graph database in production.'] };
+      seen = '';
+      answers: unknown[] = [];
+
+      async run(task: AgentTask, tools: Toolbox): Promise<void> {
+        this.tasks.push(task);
+        if (task.job === 'link-names') for (const name of (await tools.listUnlinkedNames()).toCompare) await tools.saveSimilarNames(name, this.links[name] ?? []);
+        if (task.job === 'judge-pairs') for (const c of task.refs.filter((ref) => ref !== 'P')) await tools.savePairReview('P', c, { targetStrength: 0, description: 'You share a subject.' });
+        if (task.job === 'describe-tables') {
+          for (const table of task.refs) {
+            this.seen += JSON.stringify(await tools.getTableMembers(table));
+            this.answers.push(await tools.saveTableNote(table, this.note));
+          }
+        }
+      }
+    }
+
+    it('fills one table with people whose skills and interests are similar, not the same', async () => {
+      const agent = new ScriptedAgent();
+      agent.links = { Neo4j: ['Cypher', 'Graph databases'] };
+      // The first room of the default schedule seats three; this test needs a fourth seat.
+      await start({ minSize: 3, agent, schedule: { ...SCHEDULE, slots: [{ ...SCHEDULE.slots[0], capacity: 8 }, SCHEDULE.slots[1]] } });
+      await join('alice', ['Neo4j']);
+      await join('bob', ['Cypher']);
+      expect(groups()).toEqual([]);
+      await join('mallory', ['Rust'], { interests: ['Graph databases'] });
+
+      expect(groups()).toHaveLength(1);
+      expect(groups()[0]!.memberUids.sort()).toEqual(['uid-alice', 'uid-bob', 'uid-mallory']);
+      const [mine] = await meetupsOf('bob');
+      expect([mine.skill, mine.interest].filter(Boolean)).toHaveLength(1);
+      expect([mine.skill ?? mine.interest, ...mine.coveredTopics].sort()).toEqual(['Cypher', 'Graph databases', 'Neo4j']);
+      expect(invites()).toHaveLength(3);
+
+      // A newcomer with yet another similar name joins the same table.
+      agent.links = { 'Graph data modelling': ['Neo4j'] };
+      await join('dave', ['Graph data modelling']);
+      expect(groups()).toHaveLength(1);
+      expect(groups()[0]!.memberUids).toContain('uid-dave');
+    });
+
+    it('describes a table, and writes it again when more people are invited but not when someone answers', async () => {
+      const agent = new ScriptedAgent();
+      await start({ agent });
+      await join('alice', ['Neo4j']);
+      await join('bob', ['Neo4j']);
+      const describing = () => agent.tasks.filter((task) => task.job === 'describe-tables').length;
+      expect((await meetupsOf('alice'))[0]).toMatchObject({ description: agent.note.description, topics: agent.note.topics, shares: agent.note.shares });
+      expect(describing()).toBe(1);
+      // The agent saw the profiles, but nobody's name, id or email.
+      expect(agent.seen).toMatch(/"subject":"Neo4j"/);
+      expect(agent.seen).not.toMatch(/alice|bob|uid-|@/i);
+
+      await call('alice', 'POST', `/meetups/${groups()[0]!.id}/decision`, { going: true });
+      await join('alice', ['Neo4j'], { batchId: 'b2' });
+      expect(describing()).toBe(1);
+
+      agent.note = { ...agent.note, description: 'A bigger table on graph databases.' };
+      await join('mallory', ['Neo4j']);
+      expect(describing()).toBe(2);
+      expect((await meetupsOf('mallory'))[0]).toMatchObject({ description: 'A bigger table on graph databases.', people: 3 });
+      expect(events().filter(([event]) => event === 'DESCRIPTION_WRITTEN')).toHaveLength(2);
+    });
+
+    it('refuses a table note that names someone or has the wrong shape', async () => {
+      const agent = new ScriptedAgent();
+      agent.note = { description: 'A table for Raiana people.', topics: ['a', 'b', 'c'], shares: ['Someone here builds graphs.'] };
+      await start({ agent });
+      await registerDevice(ctx.app, 'alice', { deviceId: 'alice-phone', personId: 'alice-id' });
+      await call('alice', 'POST', '/sync/push', personBatch('alice-phone', 'b1', { id: 'alice-id', name: 'alice', skills: ['Neo4j'], companies: ['Raiana'] }));
+      await ctx.app.services.notifications.drain();
+      await join('bob', ['Neo4j']);
+      expect(JSON.stringify(agent.answers)).toMatch(/Do not name people, companies or schools/);
+      expect((await meetupsOf('bob'))[0]).toMatchObject({ description: null, topics: [], shares: [] });
+
+      agent.answers = [];
+      agent.note = { description: 'Fine.', topics: ['only one'], shares: ['M1 can explain graphs.'] };
+      await join('bob', ['Neo4j'], { batchId: 'b2' });
+      expect(JSON.stringify(agent.answers)).toMatch(/3 to 5 topics/);
+    });
   });
 
   it('adds a later person to the existing group and invites only them', async () => {

@@ -5,14 +5,14 @@ import { z } from 'zod';
 import { MAX_DESCRIPTION, type Toolbox } from './agent-tools.js';
 import type { RelateSaver } from './relate-checkpointer.js';
 
-/** The two jobs the agent is started for. */
-export type AgentJob = 'link-names' | 'judge-pairs';
+/** The jobs the agent is started for. */
+export type AgentJob = 'link-names' | 'judge-pairs' | 'describe-tables';
 
 export interface AgentTask {
   job: AgentJob;
   /** What the agent is asked to do, in words. Refers to people only by their codes. */
   brief: string;
-  /** The codes of the people in this run ("P", "C1"); empty for a job without people. */
+  /** The codes of the people ("P", "C1") or tables ("T1") in this run; empty for a job without either. */
   refs: string[];
 }
 
@@ -55,17 +55,33 @@ For the pair you are given:
    - It is shown to both people, so write it neutrally: "One of you ... the other ...", "You both ...". Never "P" or "C1".
    - Be specific about the subject. Build on what they share or what makes their goals fit.
    - Never name a person, a company or a school. Describe instead: "a regulatory software company", "the same university".
+   - Say only what connects them. Do not mention goals that do not go together, scores, or how you were asked.
 4. Call save_pair_review with the two codes, targetStrength and description.`;
+
+const HOST_PROMPT = `You prepare a table at an event: a small group of attendees who share a subject and will sit together.
+
+${RULES_FOR_ALL}
+
+For the table you are given:
+1. Call get_table_members. It gives the subject, the similar subjects the table also covers, and the members' profiles as M1, M2, ...
+2. Write:
+   - description: one or two sentences, at most ${MAX_DESCRIPTION} characters, on what this table will talk about.
+   - topics: 3 to 5 short talking points that fit these particular people, not the subject in general.
+   - shares: 1 to 5 things the people here can share with each other, taken from their profiles.
+     Write them as "Someone here has ...", "Someone here is ...". Never say who, and never use the codes M1, M2.
+   Never name a person, a company or a school. Describe instead: "a regulatory software company".
+3. Call save_table_note with the table code, description, topics and shares.`;
 
 const MAIN_PROMPT = `You organise the matching work for an event app.
 
 ${RULES_FOR_ALL}
 
-You get one of two jobs:
+You get one of three jobs:
 - "link-names": hand the whole job to the topic-linker subagent, once.
 - "judge-pairs": the brief lists one person P and candidates C1, C2, ... Go through the candidates in order and
   hand each pair (P with that candidate) to the pair-judge subagent, one pair per task. Skip none.
   Afterwards call get_pair_review for each pair; if one is missing, hand that pair to pair-judge once more.
+- "describe-tables": the brief lists tables T1, T2, ... Hand each table to the meetup-host subagent, one table per task. Skip none.
 Do the work through the subagents. Do not write files.`;
 
 /** The toolbox as LangChain tools. A tool's answer is JSON; an "error" field means it refused. */
@@ -92,6 +108,16 @@ function tools(box: Toolbox) {
       name: 'save_pair_review',
       description: 'Save the verdict for a pair: how well their goals go together (0 to 3) and why they should talk.',
       schema: z.object({ personA: ref, personB: ref, targetStrength: z.number().int().min(0).max(3), description: z.string() }),
+    }),
+    getTableMembers: tool(async ({ table }) => json(await box.getTableMembers(table)), {
+      name: 'get_table_members',
+      description: "A table's subject and the profiles of the people invited to it, without names.",
+      schema: z.object({ table: z.string().describe('A table code from the brief, e.g. "T1"') }),
+    }),
+    saveTableNote: tool(async ({ table, description, topics, shares }) => json(await box.saveTableNote(table, { description, topics, shares })), {
+      name: 'save_table_note',
+      description: 'Save what a table will talk about, 3 to 5 talking points, and 1 to 5 things its people can share with each other.',
+      schema: z.object({ table: z.string(), description: z.string(), topics: z.array(z.string()), shares: z.array(z.string()) }),
     }),
     listUnlinkedNames: tool(async () => json(await box.listUnlinkedNames()), {
       name: 'list_unlinked_names',
@@ -121,7 +147,7 @@ function tools(box: Toolbox) {
   };
 }
 
-/** The agent built with deepagents on an OpenAI model: a main agent that plans and two subagents that do the work. */
+/** The agent built with deepagents on an OpenAI model: a main agent that hands out the work and three subagents that do it. */
 export class DeepAgentRunner implements AgentRunner {
   readonly enabled: boolean;
 
@@ -135,8 +161,8 @@ export class DeepAgentRunner implements AgentRunner {
 
   async run(task: AgentTask, box: Toolbox, threadId: string): Promise<void> {
     const t = tools(box);
-    // The library's own default model is Claude, so the OpenAI model is always passed.
-    const model = new ChatOpenAI({ apiKey: this.openai.apiKey, model: this.model, timeout: this.openai.timeoutMs, maxRetries: 2, configuration: { baseURL: this.openai.baseUrl } });
+    // The library's own default model is Claude, so the OpenAI model is always passed. Responses API: gpt-6-luna refuses tools on Chat Completions.
+    const model = new ChatOpenAI({ apiKey: this.openai.apiKey, model: this.model, timeout: this.openai.timeoutMs, maxRetries: 2, useResponsesApi: true, configuration: { baseURL: this.openai.baseUrl } });
     const subagents: SubAgent[] = [
       {
         name: 'topic-linker',
@@ -149,6 +175,12 @@ export class DeepAgentRunner implements AgentRunner {
         description: 'Judges one pair of people and saves the verdict. Give it the two codes, e.g. "P and C2".',
         systemPrompt: JUDGE_PROMPT,
         tools: [t.getProfile, t.sharedBetween, t.getPairReview, t.savePairReview, t.recallNotes, t.saveNote],
+      },
+      {
+        name: 'meetup-host',
+        description: 'Describes one table of attendees and saves it. Give it the table code, e.g. "T1".',
+        systemPrompt: HOST_PROMPT,
+        tools: [t.getTableMembers, t.saveTableNote, t.recallNotes, t.saveNote],
       },
     ];
     // No backend is passed: files the agent writes stay in the run's own state, never on the server's disk.

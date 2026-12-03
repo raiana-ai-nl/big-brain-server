@@ -4,6 +4,7 @@ import type { DatabaseService } from './database.js';
 export const MEMORY_SCHEMA: readonly string[] = [
   'CREATE CONSTRAINT topic_id IF NOT EXISTS FOR (n:Topic) REQUIRE n.id IS UNIQUE',
   'CREATE CONSTRAINT pair_review_key IF NOT EXISTS FOR (n:PairReview) REQUIRE n.pairKey IS UNIQUE',
+  'CREATE CONSTRAINT table_note_group IF NOT EXISTS FOR (n:TableNote) REQUIRE n.groupId IS UNIQUE',
   'CREATE CONSTRAINT run_id IF NOT EXISTS FOR (n:Run) REQUIRE n.id IS UNIQUE',
   'CREATE INDEX checkpoint_thread IF NOT EXISTS FOR (n:Checkpoint) ON (n.threadId)',
   'CREATE INDEX checkpoint_write_thread IF NOT EXISTS FOR (n:CheckpointWrite) ON (n.threadId)',
@@ -20,6 +21,16 @@ export interface PairReview {
   pairKey: string;
   targetStrength: number;
   description: string;
+  model: string;
+  at: string;
+}
+
+/** What the agent wrote about a meetup table, and for how many people. */
+export interface TableNote {
+  description: string;
+  topics: string[];
+  shares: string[];
+  members: number;
   model: string;
   at: string;
 }
@@ -132,6 +143,23 @@ export class AgentMemory {
     await this.db.write('memory.review.save', (tx) =>
       tx.query('MERGE (r:PairReview {pairKey: $pairKey}) SET r += $props', { pairKey: pairKeyOf(a, b), props: { uidA: a, uidB: b, ...review } }),
     );
+  }
+
+  // ---- Table notes --------------------------------------------------------
+
+  async saveTableNote(groupId: string, note: TableNote): Promise<void> {
+    await this.db.write('memory.table.save', (tx) => tx.query('MERGE (n:TableNote {groupId: $groupId}) SET n += $props', { groupId, props: { ...note } }));
+  }
+
+  async tableNote(groupId: string): Promise<TableNote | undefined> {
+    const row = await this.db.read('memory.table.get', (tx) =>
+      tx.one<TableNote & Record<string, never>>(
+        `MATCH (n:TableNote {groupId: $groupId})
+         RETURN n.description AS description, n.topics AS topics, n.shares AS shares, n.members AS members, n.model AS model, n.at AS at`,
+        { groupId },
+      ),
+    );
+    return row ? { ...row, members: Number(row.members) } : undefined;
   }
 
   // ---- Notes --------------------------------------------------------------
