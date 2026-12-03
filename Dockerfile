@@ -21,6 +21,12 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN pnpm build
 
+# ---- tools: the build stage plus scripts and config ---------------------------
+# Used only by docker-compose.judges.yml (seeding the demo event, the walkthrough).
+FROM build AS tools
+COPY scripts ./scripts
+COPY config ./config
+
 # ---- prod-deps: runtime dependencies only --------------------------------------
 FROM base AS prod-deps
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store pnpm install --frozen-lockfile --prod

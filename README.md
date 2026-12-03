@@ -11,6 +11,12 @@ It also transcribes meeting audio and extracts a meeting's topics for the phones
 with OpenAI, so the OpenAI key stays on the server.
 The central graph is temporary: see [Data lifecycle](#data-lifecycle-plan).
 
+> **Relate by Neo4j Hackathon entry.** Braive is Raiana B.V.'s entry. This repository (the server) is
+> the main one. The iOS app is in [raiana-ai-nl/big-brain](https://github.com/raiana-ai-nl/big-brain).
+> Judges: start with [For judges](#for-judges-run-it-in-a-few-minutes).
+
+- [For judges: run it in a few minutes](#for-judges-run-it-in-a-few-minutes)
+- [How Braive uses Relate](#how-braive-uses-relate)
 - [Data lifecycle (plan)](#data-lifecycle-plan)
 - [Architecture](#architecture)
 - [Prerequisites](#prerequisites)
@@ -24,6 +30,115 @@ The central graph is temporary: see [Data lifecycle](#data-lifecycle-plan).
 - [Persistence and backups](#persistence-and-backups)
 - [Known limitations](#known-limitations)
 - [Deviations from the original brief](#deviations-from-the-original-brief)
+- [Hackathon submission: origin, data, AI use and third-party tools](#hackathon-submission)
+- [License](#license)
+
+## For judges: run it in a few minutes
+
+This runs the whole Big Brain on your machine, filled with a made-up conference. You don't need a
+Firebase project, certificates or a phone.
+
+**You need:**
+- Docker with Compose v2. The first build downloads and builds about 3 GB of images and takes a few minutes.
+- **Your own OpenAI API key. This is required.** As the contest rules ask, we don't ship a key. Put
+  yours in `.env.judges` (see step 2). The server uses it for:
+
+  | Feature | Provider and model |
+  |---|---|
+  | Topics of a meeting transcript | OpenAI `gpt-6-luna` (Chat Completions, structured output) |
+  | Matching agent: explains matches and links related skills | OpenAI `gpt-6-luna` (via LangChain) |
+  | Meeting audio transcription (phone app only) | OpenAI `gpt-transcribe` |
+
+  The walkthrough makes only a handful of calls. Without a key the server still runs, but these
+  features answer `503 AI_UNAVAILABLE`.
+
+**Steps**
+
+```bash
+# 1. Get the code
+git clone https://github.com/raiana-ai-nl/big-brain-server.git
+cd big-brain-server
+
+# 2. Add your OpenAI API key: open .env.judges and fill in OPENAI_API_KEY=
+cp .env.judges.example .env.judges
+
+# 3. Build and start: a Firebase Auth emulator, a one-time seeding step, and the server
+docker compose -f docker-compose.judges.yml up --build -d
+
+# 4. Walk through Braive as two phones would (run it as often as you like)
+docker compose -f docker-compose.judges.yml run --rm try
+```
+
+Then open:
+
+| URL | What you see |
+|---|---|
+| <http://localhost:8080/> | The live event status board: people, meetings, matches, and topic and skill clouds. It updates every 10 s. |
+| <http://localhost:8080/debug/kg> | The whole central Relate graph in the browser, rendered with Relate WebAssembly. Type `Robin` in *Highlight*. |
+| <http://localhost:8080/docs> | The API (Swagger UI). |
+
+**What the setup does.** The `prepare` step starts the server once to create the brain, stops it, and
+seeds an invented event: 183 fictional people with skills, interests, languages and goals, about 260
+meetings with the topics discussed, and about 330 matches. It runs only once per Docker volume. Instead of
+real Firebase sign-in, the server checks tokens against the Firebase Auth emulator, so push notifications
+are off. The server listens on plain HTTP on `127.0.0.1` only. Everything else is the production code path.
+
+**What the walkthrough shows** (`scripts/judges/try-it.ts`, all through the public API that phones use):
+1. Two made-up attendees, Robin and Sam, sign in and register their phones.
+2. Each phone pushes its owner's local graph (person, skills, interests, languages, goal). The server
+   merges it into the central Relate graph. Shared skills and interests become the *same* nodes, and the
+   server immediately finds everyone each person shares one with.
+3. Robin and Sam accept their match. Only then does each see the other's headline, skills and interests.
+4. A meeting transcript goes to OpenAI for its topics, and Robin's phone pushes the meeting, who attended
+   and what was discussed into the graph. Watch the status board change.
+5. The matching agent explains in a sentence or two why the two match.
+
+**Try the API yourself.** Get an ID token for a test user from the emulator. Copy `idToken` from the
+answer, then in <http://localhost:8080/docs> click *Authorize* and paste it:
+
+```bash
+curl -s -X POST 'http://localhost:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=judges' \
+  -H 'content-type: application/json' \
+  -d '{"email":"you@judges.braive.example","password":"judges-only","returnSecureToken":true}'
+```
+
+Start with `POST /api/v1/devices/register`, then `POST /api/v1/sync/push` and `GET /api/v1/matches`.
+
+**Stop or reset.** `docker compose -f docker-compose.judges.yml down` stops it. Add `-v` to go back to
+the freshly seeded event.
+
+**The phone app (optional).** The iOS app ([raiana-ai-nl/big-brain](https://github.com/raiana-ai-nl/big-brain))
+keeps each person's graph on the phone in Relate. It records meetings and talks to this server. Running it
+needs Xcode, an Apple developer account, your own Firebase project and the certificate setup described
+below, so the demo video shows it instead. The judges' setup above exercises the same server API.
+
+## How Braive uses Relate
+
+- **On the phone:** each attendee's knowledge graph lives on their own device in an embedded Relate store.
+  The app talks to it through Relate's Swift package, wrapped as a local Expo module (`modules/relate-store` in the app repository).
+- **In the Big Brain:** this server embeds Relate through the Node SDK (`@relate/relate`) as the single
+  central graph. Pushed graphs are merged with Cypher `MERGE` on stable ids. The same skill, interest,
+  company or language from different phones becomes one node, and every node and relationship records
+  which accounts own it (`bb_owners`). See [Synchronisation semantics](#synchronisation-semantics).
+- **Matching from relationships:** people match because their graphs connect through shared `Skill`,
+  `Interest`, `Language`, school and field-of-study nodes and through meetings they `ATTENDED` that
+  `DISCUSSED` the same topics. The status board's topic clouds and links are graph queries over the same store.
+- **Agent memory:** the matching agent keeps its findings and its LangGraph checkpoints in a second Relate store.
+- **In the browser:** `/debug/kg` renders the whole graph with Relate WebAssembly (`@relate/relate-wasm`).
+
+### Which storage mode, and why
+
+Relate can keep a store in memory, in a directory (WAL plus Parquet shards, the default) or in a single
+`.rl` file. Braive uses each mode where it fits:
+
+| Where | Mode | Why |
+|---|---|---|
+| Phone app (`user-data.rl` in Application Support) | **Single file** | The store holds one person's own graph, and the app is its only writer. One file is one unit for the phone: the iOS backup includes it whole, one data-protection class covers it, and removing the person's data means deleting one file. There are no sidecar files or folders to keep in step. "Your graph is one file on your own phone" is also the privacy promise the app makes. |
+| Big Brain server (`/data/relate`) and agent memory (`/data/agent-memory`) | **Directory** | A long-running service on a Docker volume that merges everyone's pushes. In a directory, the WAL segments, Parquet shards and `manifest.json` are ordinary files you can inspect, `tar` for a backup (see [Persistence and backups](#persistence-and-backups)) or turn into a portable `.rl` file with `relate clone`. A directory store is also the one that Relate's live read-only follow mode (`--read-only=live`) can attach to while the server writes. |
+| `/debug/kg` in the browser | **In-memory** | A throwaway copy: each page load fills a fresh in-memory store from `/debug/kg/graph.json`. The server stays the source of truth, so losing the copy costs nothing. |
+
+In-memory is never used for real data, because everything in it is gone when the process exits. The
+tests also use real temporary stores on disk, so they exercise the same persistence as production.
 
 ## Data lifecycle (plan)
 
@@ -646,3 +761,70 @@ The smoke test covers health, readiness, 401s, registration, push, a re-push tha
 - **Ownership and membership are checked inside the sync transaction**, after payload validation instead of before it. This saves a second queue round trip and makes the check atomic with the write.
 - **One extra internal entity:** `SystemFactConflict` (recorded contradictions). The brief's device-local ↔ canonical id mappings (`SystemLocalId`) were removed: a node's id on the phone is its id in the Big Brain.
 - **No per-push receipts.** The brief's batch records (`SystemSyncBatch` with status, payload hash and stored result) were removed. Re-sending is harmless because merging is, and provenance lives on the data as `bb_owners`. So there is no `GET /sync/status` and no `409 BATCH_ID_REUSED`.
+
+## Hackathon submission
+
+### Origin and authorisation
+
+Braive was written for the Relate by Neo4j Hackathon, as new work started within the Contest Period
+(11 November to 11 December 2026). The first commits in this repository and in the app repository date
+from 29 and 30 November 2026. Apart from the open-source libraries listed under
+[Third-party tools and services](#third-party-tools-and-services), no earlier code was reused.
+
+The code is owned by Raiana B.V. Raiana B.V. has authorised this entry and the publication of this code.
+The authorisation was given by its CEO, who is one of the team members.
+
+### Data and privacy
+
+- **No real people.** Every person, company, e-mail address, meeting and transcript in the seed data
+  (`scripts/demo/`), the judges' walkthrough (`scripts/judges/`) and the tests is invented, and none is
+  based on a real person. E-mail addresses use the reserved `.example` domain.
+- **The judges' setup stays on your machine.** The only data that leaves it is what goes to OpenAI: the
+  made-up meeting transcript, and what the matching agent works with: codes for people, plus their skills,
+  interests, companies and schools. The agent never sees people's names.
+- **Commercial use needs a privacy statement.** Running Braive at a real event processes personal data:
+  profiles, the skills and interests graph, meeting recordings and transcripts, and match decisions.
+  Before such a deployment, the operator must share a privacy statement with every participant. It has
+  to cover:
+  - what is collected and why;
+  - the consent of everyone who is recorded in a meeting;
+  - what a match reveals to the other person, and when;
+  - how long the central graph is kept, and how revoking access deletes a person's data
+    (see [Data lifecycle](#data-lifecycle-plan), not built yet);
+  - the processors involved, such as Google Firebase, OpenAI and the hosting provider, and any transfers
+    outside the EU;
+  - how participants exercise their rights under the GDPR.
+
+### AI-assisted development
+
+- **Coding assistant.** We used Claude Code (Anthropic, Claude Opus 5.5) to write and refactor code, tests,
+  scripts and documentation, including this judges' setup and README. The app repository has an
+  `AGENTS.md` with instructions for AI coding agents. The team reviewed and tested the results and is
+  responsible for them.
+- **AI inside the product.** Braive's features use AI models, listed under
+  [Third-party tools and services](#third-party-tools-and-services).
+
+### Third-party tools and services
+
+| What | Used for |
+|---|---|
+| [Relate](https://github.com/relatedb/relate) by Neo4j (Apache-2.0): Node SDK, WebAssembly build, Swift package | Central graph, agent memory, browser graph view, on-device graph in the app |
+| OpenAI API: `gpt-6-luna`, `gpt-transcribe` | Meeting topics, the matching agent, meeting transcription |
+| Apple Foundation Models (on device, via `expo-ai`) | The app's assistant, which suggests skills and interests to add |
+| LangChain, LangGraph, `deepagents` | The matching agent |
+| Google Firebase: Authentication, Cloud Messaging, `firebase-admin` | Sign-in and push notifications. For judges: the Firebase Auth emulator (`firebase-tools`). |
+| Fastify, `@fastify/swagger`, TypeBox, Ajv, Zod, `p-queue` | HTTP server, validation, API docs, the serial database queue |
+| Node.js built-in SQLite | Matches, their event log, meetups |
+| Cytoscape.js | Layout of the `/debug/kg` graph view |
+| Expo, React Native, Expo Router, React Native Firebase, Google Sign-In, Skia, Reanimated | The iOS app |
+| Inter, JetBrains Mono, Space Grotesk (Google Fonts, OFL) | App typography |
+| Docker, mkcert, TypeScript, tsx, Vitest | Packaging, local certificates, build and tests |
+
+All dependencies keep their own licenses. See `package.json` in each repository.
+
+## License
+
+Copyright 2026 Raiana B.V. Licensed under the [Apache License, Version 2.0](LICENSE). See also [NOTICE](NOTICE).
+Anyone may use, modify and distribute the code, commercially or not, under that license. The license grants
+no rights to the names "Braive" or "Big Brain". Relate and Neo4j are trademarks of Neo4j, Inc. This
+project is not endorsed by Neo4j.

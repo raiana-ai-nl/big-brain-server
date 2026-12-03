@@ -7,6 +7,7 @@ coverage/
 .env
 .env.*
 !.env.example
+!.env.judges.example
 data/
 # Machine-specific registry override (see README "npm registry")
 .npmrc
