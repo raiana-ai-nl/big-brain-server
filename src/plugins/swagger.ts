@@ -28,6 +28,7 @@ export async function registerSwagger(app: FastifyInstance, uiEnabled: boolean):
         { name: 'brain', description: 'Brain status' },
         { name: 'matches', description: 'People who share a skill with you' },
         { name: 'meetups', description: 'Your meetup invite: room, venue and time' },
+        { name: 'account', description: 'Deleting your own data' },
       ],
     },
   });

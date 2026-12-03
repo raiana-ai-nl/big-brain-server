@@ -36,13 +36,12 @@ People's data lives on their phones. The Big Brain only holds a temporary merged
   Relate store is deleted, including the `System*` metadata.
 - **Revoking access deletes that person's data.** When someone revokes access,
   the server removes:
-  - their `SystemUser`, `Device` nodes and `REGISTERED` links, push tokens,
+  - their `Device` nodes and `REGISTERED` links, push tokens (the `SystemUser` record itself is kept, without `personId`),
     and the conflicts they raised (`SystemFactConflict.owner`);
   - their matches: the rows in `matches`, the whole log of those matches in
     `match_events`, and the `MATCHED_WITH` connections of their Person, and their place in a meetup group
     with their lines in `meetup_events`.
-    **This part is built** (`MatchingService.forget(uid)`), but nothing calls it
-    yet: it waits for the revoke trigger below;
+    (`MatchingService.forget(uid)`), with the agent's verdicts on them and the agent runs that read their profile;
   - their owner hash from `bb_owners` on every knowledge node and relationship,
     then every node and relationship whose `bb_owners` is left empty. Shared
     nodes, such as a `Skill` or `Company` that someone else also has, stay but
@@ -53,7 +52,7 @@ People's data lives on their phones. The Big Brain only holds a temporary merged
 
 **Still to decide**
 - [ ] When the wipe runs: after a fixed time, at the end of each merge session, or at the end of the event.
-- [ ] How a revoke is triggered: from the app (a new endpoint), by an admin, or when the Firebase account is deleted.
+- [x] How a revoke is triggered: the person does it themselves from the app, with `DELETE /api/v1/me` (`AccountService.deleteMyData`, the "Delete my data from Braive" button on an event's page). It answers with counts of what was removed. A Person that someone else's phone also sent, because the two met, keeps only its name. The `SystemUser` record is kept, without its `personId` and with `dataDeletedAt`; every `Device` of the account is deleted. The Firebase account itself is not deleted, and nothing on anyone's phone is touched: a later sync starts again from nothing.
 - [ ] Revealed matches: a matched phone has seen the other person's name as soon as
       the match was found, and their headline, skills and interests once both accepted. A revoke
       deletes the match on the server but cannot take that back from the other phone.
@@ -460,6 +459,7 @@ Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404
 | POST | `/api/v1/matches/:id/received` | Confirm this device received the push (`{deviceId, event}`) |
 | POST | `/api/v1/matches/:id/decision` | Accept or decline (`{accept}`), final |
 | GET | `/api/v1/brain/status` | Graph version, counts, open conflicts |
+| DELETE | `/api/v1/me` | Delete everything Big Brain holds about you: knowledge, matches, chats, meetup places, meetings and devices. The account record stays, without a link to your profile |
 | POST | `/api/v1/transcriptions[?prompt=…]` | Transcribe one audio file (raw body, `Content-Type: audio/mp4` …) |
 | POST | `/api/v1/meetings` | Register a meeting you organise (`{meetingId}`); returns the QR code's `joinUrl` (201 new, 200 known) |
 | POST | `/api/v1/meetings/:id/join` | Join a meeting after scanning its QR code (`{name?}`); the organiser gets a push |
