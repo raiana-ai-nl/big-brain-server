@@ -64,6 +64,16 @@ describe('public status board', () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toContain('text/html');
     expect(res.body).toContain('status.json');
+    expect(res.body).toContain('<title>Braive · Live</title>');
+    expect(res.body).toContain('aria-label="Braive"');
+    expect(res.body).not.toContain('<!--BRAIVE_MARK-->');
+  });
+
+  it('serves the Braive favicon', async () => {
+    const res = await ctx.app.inject({ method: 'GET', url: '/favicon.svg' });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toContain('image/svg+xml');
+    expect(res.body).toContain('#12a07c');
   });
 
   it('is empty on a fresh brain', async () => {

@@ -1,5 +1,6 @@
 import type { FastifyPluginAsyncTypebox } from '@fastify/type-provider-typebox';
 import { Type } from 'typebox';
+import { BRAIVE_FAVICON_SVG } from '../status/brand.js';
 import { STATUS_PAGE_HTML } from '../status/status-page.js';
 import type { StatusService } from '../services/status.js';
 
@@ -32,16 +33,22 @@ const EventStatusResponse = Type.Object({
 });
 
 /**
- * The public event status board. No authentication: it shows only aggregate
+ * The public Braive event status board. No authentication: it shows only aggregate
  * counts and skill / interest names, never who has them.
  *
  *   GET /             the live status page (polls /status.json every 10 s)
  *   GET /status.json  the data behind it
+ *   GET /favicon.svg  the Braive mark for the browser tab
  */
 export const statusRoutes: FastifyPluginAsyncTypebox<{ status: StatusService }> = async (app, { status }) => {
   app.get('/', { schema: { hide: true } }, async (_request, reply) => {
     void reply.header('cache-control', 'no-store').type('text/html; charset=utf-8');
     return STATUS_PAGE_HTML;
+  });
+
+  app.get('/favicon.svg', { schema: { hide: true } }, async (_request, reply) => {
+    void reply.header('cache-control', 'public, max-age=86400').type('image/svg+xml');
+    return BRAIVE_FAVICON_SVG;
   });
 
   app.get(
