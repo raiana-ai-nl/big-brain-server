@@ -1,0 +1,9 @@
+Braive Big Brain server
+Copyright 2026 Raiana B.V.
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It embeds Relate by Neo4j (https://github.com/relatedb/relate), licensed under
+the Apache License, Version 2.0. Relate and Neo4j are trademarks of Neo4j, Inc.
+Third-party npm dependencies are listed in package.json and keep their own licenses.
+"Braive" and "Big Brain" are names of Raiana B.V.; this license grants no rights to them.

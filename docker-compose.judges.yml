@@ -1,0 +1,86 @@
+# Judges' setup: the whole Braive Big Brain on your own machine, with made-up data.
+#
+#   cp .env.judges.example .env.judges        # add your OpenAI API key
+#   docker compose -f docker-compose.judges.yml up --build -d
+#   open http://localhost:8080                 # live event status board
+#   docker compose -f docker-compose.judges.yml run --rm try    # walkthrough as two phones
+#
+# Reset to the seeded state: docker compose -f docker-compose.judges.yml down -v
+#
+# Differences from the production compose file: plain HTTP on localhost only (no certificates),
+# the Firebase Auth emulator instead of a real Firebase project (so push notifications are off),
+# and the debug graph view and API docs switched on.
+name: braive-judges
+
+x-server-env: &server-env
+  NODE_ENV: production
+  HOST: 0.0.0.0
+  PORT: "8080"
+  TLS_ENABLED: "false"
+  GOOGLE_APPLICATION_CREDENTIALS: ""
+  FIREBASE_AUTH_EMULATOR_HOST: auth-emulator:9099
+  FIREBASE_PROJECT_ID: demo-braive
+  EVENTS_PATH: /app/config/events.json
+  MEETUP_SLOTS_PATH: /app/config/meetup-slots.json
+  ENABLE_DEBUG_KG_VIEW: "true"
+  API_DOCS_ENABLED: "true"
+  # The seeded event is large: one push can find 100+ matches at once, each queuing a database read.
+  DB_QUEUE_MAX_PENDING: "2000"
+
+services:
+  auth-emulator:
+    build: ./judges/auth-emulator
+    ports:
+      # On localhost only, so you can sign in a test user and use the API docs (see the README).
+      - "127.0.0.1:9099:9099"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9099/').then(() => process.exit(0), () => process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 10s
+
+  # One-shot: creates the brain and seeds the made-up event (183 fictional people), once per volume.
+  prepare:
+    build: { context: ., target: tools }
+    image: braive-judges-tools:local
+    command: ["node", "--import", "tsx", "scripts/judges/prepare-store.ts"]
+    env_file: .env.judges
+    environment:
+      <<: *server-env
+      RELATE_DB_PATH: /app/data/relate
+    volumes:
+      - judge-data:/app/data
+    depends_on:
+      auth-emulator: { condition: service_healthy }
+
+  big-brain:
+    build: { context: ., target: runtime }
+    image: braive-big-brain:local
+    env_file: .env.judges
+    environment:
+      <<: *server-env
+      RELATE_DB_PATH: /data/relate
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - judge-data:/data
+      - ./config:/app/config:ro
+    depends_on:
+      auth-emulator: { condition: service_healthy }
+      prepare: { condition: service_completed_successfully }
+
+  # Walkthrough: docker compose -f docker-compose.judges.yml run --rm try
+  try:
+    image: braive-judges-tools:local
+    profiles: [try]
+    command: ["node", "--import", "tsx", "scripts/judges/try-it.ts"]
+    environment:
+      SERVER: http://big-brain:8080
+      PUBLIC_SERVER: http://localhost:8080
+      FIREBASE_AUTH_EMULATOR_HOST: auth-emulator:9099
+    depends_on:
+      big-brain: { condition: service_healthy }
+
+volumes:
+  judge-data:
