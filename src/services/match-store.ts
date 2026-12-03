@@ -33,6 +33,9 @@ export interface MatchRecord {
   similar: [string, string][];
   /** Why the two match, written by the agent; null until it has looked at the pair. */
   description: string | null;
+  /** The agent's points for their companies: working in the same field, and one offering what the other uses. */
+  similarCompanyPoints: number;
+  companyServicePoints: number;
   score: number;
   mine: MatchDecision;
   theirs: MatchDecision;
@@ -124,6 +127,8 @@ const ADDED_COLUMNS: Record<string, string> = {
   shared_fields: "TEXT NOT NULL DEFAULT '[]'",
   similar_topics: "TEXT NOT NULL DEFAULT '[]'",
   target_points: 'INTEGER NOT NULL DEFAULT 0',
+  similar_company_points: 'INTEGER NOT NULL DEFAULT 0',
+  company_service_points: 'INTEGER NOT NULL DEFAULT 0',
   description: 'TEXT',
 };
 
@@ -177,7 +182,7 @@ export class MatchStore {
     return this.atomic(() => {
       const existing = this.db.prepare('SELECT id FROM matches WHERE pair_key = ?').get(pairKey) as { id: string } | undefined;
       if (existing) {
-        this.db.prepare('UPDATE matches SET shared_skill_ids = ?, shared_interest_ids = ?, shared_language_ids = ?, shared_school_ids = ?, shared_fields = ?, similar_topics = ?, score = ? + target_points WHERE id = ?').run(...values, existing.id);
+        this.db.prepare('UPDATE matches SET shared_skill_ids = ?, shared_interest_ids = ?, shared_language_ids = ?, shared_school_ids = ?, shared_fields = ?, similar_topics = ?, score = ? + target_points + similar_company_points + company_service_points WHERE id = ?').run(...values, existing.id);
         return { id: existing.id, created: false };
       }
       this.db
@@ -211,6 +216,8 @@ export class MatchStore {
         fields: JSON.parse(row.shared_fields as string) as string[],
         similar: (JSON.parse(row.similar_topics as string) as [string, string][]).map(([ofA, ofB]) => (isA ? [ofA, ofB] : [ofB, ofA])),
         description: (row.description as string | null) ?? null,
+        similarCompanyPoints: row.similar_company_points as number,
+        companyServicePoints: row.company_service_points as number,
         score: row.score as number,
         mine: (isA ? row.decision_a : row.decision_b) as MatchDecision,
         theirs: (isA ? row.decision_b : row.decision_a) as MatchDecision,
@@ -229,12 +236,16 @@ export class MatchStore {
   }
 
   /** The agent's verdict on a match: its points replace earlier agent points in the score, and its description is kept. */
-  applyReview(matchId: string, targetPoints: number, description: string | null, now: string): void {
+  applyReview(matchId: string, points: { target: number; similarCompany: number; companyService: number }, description: string | null, now: string): void {
     this.atomic(() => {
       this.db
-        .prepare('UPDATE matches SET score = score - target_points + ?, target_points = ?, description = ? WHERE id = ?')
-        .run(targetPoints, targetPoints, description, matchId);
-      this.insertEvent({ matchId, event: 'AGENT_REVIEWED', detail: `target ${targetPoints}` }, now);
+        .prepare(
+          `UPDATE matches SET score = score - target_points - similar_company_points - company_service_points + :target + :similar + :service,
+             target_points = :target, similar_company_points = :similar, company_service_points = :service, description = :description
+           WHERE id = :id`,
+        )
+        .run({ target: points.target, similar: points.similarCompany, service: points.companyService, description, id: matchId });
+      this.insertEvent({ matchId, event: 'AGENT_REVIEWED', detail: `target ${points.target}, similar company ${points.similarCompany}, company services ${points.companyService}` }, now);
     });
   }
 

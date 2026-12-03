@@ -18,12 +18,20 @@ const TABLES = [
 // People for the matching agent: their interests are close to common ones (AI agents, RAG, Neo4j, regulation,
 // fundraising) but never the same name, so they only match once the agent has linked the names. Zed is the control.
 const SIMILAR = [
-  { name: 'Mock Sim Lena', headline: 'Building autonomous agents', interests: ['Autonomous agents', 'LLM tool use'] },
-  { name: 'Mock Sim Omar', headline: 'Search engineer', interests: ['Semantic search', 'Vector databases'], skills: ['Data pipelines'] },
-  { name: 'Mock Sim Priya', headline: 'Regulatory affairs consultant', interests: ['Regulatory compliance', 'Medical device regulation', 'Digital health'] },
-  { name: 'Mock Sim Tom', headline: 'Early-stage investor', interests: ['Venture capital', 'Seed funding'] },
-  { name: 'Mock Sim Ana', headline: 'Graph data modeller', interests: ['Graph data modelling'], skills: ['Cypher'] },
+  { name: 'Mock Sim Lena', headline: 'Building autonomous agents', interests: ['Autonomous agents', 'LLM tool use'], job: ['Mock AgentLab', 'Agent engineer'] },
+  { name: 'Mock Sim Omar', headline: 'Search engineer', interests: ['Semantic search', 'Vector databases'], skills: ['Data pipelines'], job: ['Mock SearchCo', 'Search engineer'] },
+  {
+    name: 'Mock Sim Priya',
+    headline: 'Regulatory affairs consultant helping medical device makers through certification',
+    interests: ['Regulatory compliance', 'Medical device regulation', 'Digital health'],
+    job: ['Mock RegConsult', 'Senior regulatory affairs consultant'],
+  },
+  { name: 'Mock Sim Tom', headline: 'Early-stage investor', interests: ['Venture capital', 'Seed funding'], job: ['Mock Ventures', 'Partner'] },
+  { name: 'Mock Sim Ana', headline: 'Graph data modeller', interests: ['Graph data modelling'], skills: ['Cypher'], job: ['Mock GraphWorks', 'Graph engineer'] },
   { name: 'Mock Sim Zed', headline: 'Baker', interests: ['Sourdough baking', 'Trail running'] },
+  // Partners for Lena and Priya, so two new tables can form around similar interests.
+  { name: 'Mock Sim Kai', headline: 'Researching multi-agent systems', interests: ['Agentic workflows', 'Multi-agent systems'], job: ['Mock AgentLab', 'Researcher'] },
+  { name: 'Mock Sim Rosa', headline: 'Regulatory strategy advisor for pharma and medtech', interests: ['Regulatory strategy', 'Clinical evaluation'], job: ['Mock RegConsult', 'Regulatory strategy advisor'] },
 ];
 
 const RELATIONSHIP = { Skill: 'HAS_SKILL', Interest: 'INTERESTED_IN' };
@@ -51,6 +59,29 @@ function addTopic(uid, personId, label, name) {
   );
 }
 
+// A current job: a Role the person holds now at a Company, as the app's LinkedIn graph has it.
+function addJob(uid, personId, company, title) {
+  const key = company.toLowerCase();
+  conn.query(
+    `MATCH (p:Knowledge {bb_id: $personId})
+     MERGE (c:Knowledge:Company {bb_id: $companyId}) ON CREATE SET c += $companyProps
+     MERGE (r:Knowledge:Role {bb_id: $roleId}) SET r += $roleProps
+     MERGE (p)-[h:HELD]->(r) SET h += $held
+     MERGE (r)-[a:AT]->(c) SET a += $at
+     MERGE (p)-[w:WORKED_AT]->(c) SET w += $worked`,
+    {
+      personId,
+      companyId: `Company:${key}`,
+      roleId: `${personId}:role:0`,
+      companyProps: { name: company, key, ...stamp(uid) },
+      roleProps: { title, current: true, order: 0n, ...stamp(uid) },
+      held: { bb_id: `r_${personId}_held`, ...stamp(uid) },
+      at: { bb_id: `r_${personId}_at`, ...stamp(uid) },
+      worked: { bb_id: `r_${personId}_worked`, ...stamp(uid) },
+    },
+  );
+}
+
 let n = 0;
 for (const table of TABLES) {
   for (const person of table.people) {
@@ -64,6 +95,7 @@ SIMILAR.forEach((person, i) => {
   addPerson(uid, personId, person.name, person.headline);
   for (const skill of person.skills ?? []) addTopic(uid, personId, 'Skill', skill);
   for (const interest of person.interests ?? []) addTopic(uid, personId, 'Interest', interest);
+  if (person.job) addJob(uid, personId, ...person.job);
 });
 
 const count = Number(conn.query('MATCH (u:SystemUser) WHERE u.mock = true RETURN count(u) AS n').rows[0].n);

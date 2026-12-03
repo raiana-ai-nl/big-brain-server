@@ -14,15 +14,25 @@ class ScriptedAgent implements AgentRunner {
   readonly enabled = true;
   readonly model = 'scripted';
   readonly tasks: AgentTask[] = [];
+  /** The runs that were continued rather than started: [thread, job]. */
+  readonly resumed: [string, string][] = [];
   /** Which names are similar. Every other name is saved as "nothing similar". */
   links: Record<string, string[]> = {};
+  /** What the company analyst does for one company. By default: a plain card, and no links. */
+  company: (tools: Toolbox, company: string) => Promise<unknown> = async (tools, company) => {
+    await tools.saveCompanyCard(company, { domains: ['software'], offers: ['tools'], serves: ['teams'] });
+    return tools.saveCompanyLinks(company, { similarTo: [], needEachOther: [] });
+  };
   judge: (tools: Toolbox, candidate: string) => Promise<unknown> = (tools, c) => tools.savePairReview('P', c, { targetStrength: 0, description: 'You share a subject worth a conversation.' });
 
-  async run(task: AgentTask, tools: Toolbox): Promise<void> {
-    this.tasks.push(task);
+  async run(task: AgentTask, tools: Toolbox, threadId: string, resume = false): Promise<void> {
+    if (resume) this.resumed.push([threadId, task.job]);
+    else this.tasks.push(task);
     if (task.job === 'link-names') {
       for (const name of (await tools.listUnlinkedNames()).toCompare) await tools.saveSimilarNames(name, this.links[name] ?? []);
-    } else {
+    } else if (task.job === 'describe-companies') {
+      for (const company of task.refs) await this.company(tools, company);
+    } else if (task.job === 'judge-pairs') {
       for (const candidate of task.refs.filter((ref) => ref !== 'P')) await this.judge(tools, candidate);
     }
   }
@@ -200,6 +210,39 @@ describe('matching with the agent', () => {
     expect((await matchesOf('alice'))[0]).toMatchObject({ description: 'You both work with graph databases.' });
   });
 
+  it('continues a failed run from where it stopped, with the same people behind the same codes, once', async () => {
+    await start();
+    agent.judge = async () => {
+      throw new Error('model timed out');
+    };
+    await join('alice', { skills: ['Neo4j'], targets: ['Hiring'] });
+    await join('bob', { skills: ['Neo4j'], targets: ['Looking for a job'] });
+    const memory = ctx.app.services.agentMemory;
+    const failed = (await memory.runs()).find((run) => run.kind === 'judge-pairs')!;
+    expect(failed.status).toBe('FAILED');
+    expect((await matchesOf('alice'))[0]).toMatchObject({ score: 1, description: null });
+
+    // Mallory syncs: the failed run about Alice and Bob is continued first, and its verdict lands on their match.
+    agent.judge = (tools, c) => tools.savePairReview('P', c, { targetStrength: 2, description: 'One of you is hiring for graph work; the other is looking for it.' });
+    await join('mallory', { skills: ['Cobol'] });
+    expect(agent.resumed).toEqual([[failed.id, 'judge-pairs']]);
+    expect((await matchesOf('alice'))[0]).toMatchObject({ score: 3, description: 'One of you is hiring for graph work; the other is looking for it.' });
+    expect((await memory.runs()).find((run) => run.id === failed.id)!.status).toBe('DONE');
+    // The pair was not handed out again as new work.
+    expect(agent.jobs('judge-pairs')).toHaveLength(1);
+
+    // A run that fails again when continued is left alone: no third attempt.
+    agent.judge = async () => {
+      throw new Error('still down');
+    };
+    await join('dave', { skills: ['Neo4j'] });
+    const again = (await memory.runs()).filter((run) => run.status === 'FAILED');
+    expect(again).toHaveLength(1);
+    await join('mallory', { skills: ['Cobol'] }, 'b2');
+    await join('mallory', { skills: ['Cobol'] }, 'b3');
+    expect(agent.resumed.filter(([id]) => id === again[0]!.id)).toHaveLength(1);
+  });
+
   it('on revoke, removes the verdicts and the runs that read that person', async () => {
     await start();
     await join('alice', { skills: ['Neo4j'] });
@@ -213,6 +256,104 @@ describe('matching with the agent', () => {
     expect((await memory.runs()).some((run) => run.uids.includes('uid-alice'))).toBe(false);
     // What was learned about names is not about a person, and stays.
     expect(await memory.notCompared(['Skill:neo4j'])).toEqual([]);
+  });
+
+  describe('companies', () => {
+    /** Links each new company to every company that already has a card, as needing each other's services. */
+    const linkAll = (relation: 'similarTo' | 'needEachOther') => async (tools: Toolbox, company: string) => {
+      await tools.saveCompanyCard(company, { domains: ['regulatory affairs'], offers: ['regulatory software'], serves: ['regulatory consultants'] });
+      const others = ((await tools.listCompanyCards()).companies as { company: string }[]).map((c) => c.company).filter((ref) => ref !== company);
+      return tools.saveCompanyLinks(company, { similarTo: [], needEachOther: [], [relation]: others });
+    };
+
+    it('matches people whose companies need each other\'s services, with company points in the one score', async () => {
+      await start();
+      agent.company = linkAll('needEachOther');
+      agent.judge = (tools, c) => tools.savePairReview('P', c, { targetStrength: 0, companyServiceStrength: 2, description: 'One of you builds regulatory software; the other advises on regulation.' });
+      await join('alice', { skills: ['Rust'], job: { company: 'Raiana', title: 'Engineer' } });
+      expect(await matchesOf('alice')).toEqual([]);
+      await join('bob', { skills: ['Figma'], job: { company: 'RegConsult', title: 'Regulatory consultant' } });
+
+      const [mine] = await matchesOf('bob');
+      expect(mine).toMatchObject({ score: 2, fit: 64, companyFit: ['services'], sharedSkills: [], description: 'One of you builds regulatory software; the other advises on regulation.' });
+      expect((await matchesOf('alice'))[0]).toMatchObject({ id: mine.id, companyFit: ['services'] });
+      expect(found()).toHaveLength(1);
+      expect(agent.jobs('judge-pairs')[0]!.brief).toMatch(/one offers what the other uses/);
+      expect((await ctx.app.services.agentMemory.companyLinks()).map((l) => l.relation)).toEqual(['services']);
+    });
+
+    it('matches people at similar companies, and never colleagues', async () => {
+      await start();
+      agent.company = linkAll('similarTo');
+      agent.judge = (tools, c) => tools.savePairReview('P', c, { targetStrength: 0, similarCompanyStrength: 1, description: 'Your companies work in the same field.' });
+      await join('alice', { skills: ['Rust'], job: { company: 'Raiana', title: 'Engineer' } });
+      await join('mallory', { skills: ['Cobol'], job: { company: 'Raiana', title: 'Designer' } });
+      // Two people of the same company: no candidates, no match.
+      expect(await matchesOf('alice')).toEqual([]);
+      expect(agent.jobs('judge-pairs')).toHaveLength(0);
+
+      await join('bob', { skills: ['Figma'], job: { company: 'OtherReg', title: 'Engineer' } });
+      expect((await matchesOf('bob')).map((m: { companyFit: string[]; score: number }) => [m.companyFit, m.score])).toEqual([[['similar'], 1], [['similar'], 1]]);
+      expect((await matchesOf('alice')).map((m: { personName: string }) => m.personName)).toEqual(['bob']);
+    });
+
+    it('writes a card from the attendees\' own words, without names, and again when a colleague joins', async () => {
+      await start();
+      let seen = '';
+      agent.company = async (tools, company) => {
+        seen += JSON.stringify(await tools.getCompanyProfileText(company));
+        await tools.saveCompanyCard(company, { domains: ['regulatory affairs'], offers: ['regulatory software'], serves: ['consultants'] });
+        return tools.saveCompanyLinks(company, { similarTo: [], needEachOther: [] });
+      };
+      await join('alice', { skills: ['Rust'], headline: 'alice builds regulatory AI at Raiana', job: { company: 'Raiana', title: 'Engineer at Raiana' } });
+      expect(seen).toMatch(/\[name\] builds regulatory AI at \[name\]/);
+      expect(seen).not.toMatch(/alice|raiana|uid-/i);
+      expect(await ctx.app.services.agentMemory.companyCards()).toMatchObject([{ companyId: 'Company:raiana', attendees: 1, domains: ['regulatory affairs'] }]);
+      expect(agent.jobs('describe-companies')).toHaveLength(1);
+
+      await join('alice', { skills: ['Rust'], job: { company: 'Raiana', title: 'Engineer' } }, 'b2');
+      expect(agent.jobs('describe-companies')).toHaveLength(1);
+      await join('mallory', { skills: ['Cobol'], job: { company: 'Raiana', title: 'Designer' } });
+      expect(agent.jobs('describe-companies')).toHaveLength(2);
+      expect((await ctx.app.services.agentMemory.companyCards())[0]).toMatchObject({ attendees: 2 });
+    });
+
+    it('refuses company points and cards the agent may not save', async () => {
+      await start();
+      const answers: unknown[] = [];
+      agent.company = async (tools, company) => {
+        answers.push(await tools.saveCompanyLinks(company, { similarTo: [], needEachOther: [] }));
+        answers.push(await tools.saveCompanyCard(company, { domains: ['Raiana products'], offers: ['x'], serves: ['y'] }));
+        answers.push(await tools.saveCompanyCard(company, { domains: [], offers: ['x'], serves: ['y'] }));
+        await tools.saveCompanyCard(company, { domains: ['software'], offers: ['tools'], serves: ['teams'] });
+        answers.push(await tools.saveCompanyLinks(company, { similarTo: [company], needEachOther: ['K99'] }));
+        return tools.saveCompanyLinks(company, { similarTo: [], needEachOther: [] });
+      };
+      agent.judge = async (tools, c) => {
+        answers.push(await tools.savePairReview('P', c, { targetStrength: 0, companyServiceStrength: 3, description: 'Your companies fit.' }));
+        return tools.savePairReview('P', c, { targetStrength: 0, description: 'You both write Rust.' });
+      };
+      await join('alice', { skills: ['Rust'], job: { company: 'Raiana', title: 'Engineer' } });
+      await join('bob', { skills: ['Rust'], job: { company: 'Elsewhere', title: 'Engineer' } });
+      // Four answers per company, then the judge's. "Raiana products" is refused for Raiana itself; for the other company it names nobody there.
+      expect(answers.map((a) => Object.keys(a as object)[0])).toEqual(['error', 'error', 'error', 'error', 'error', 'saved', 'error', 'error', 'error']);
+      expect(JSON.stringify(answers)).toMatch(/has no card yet/);
+      expect(JSON.stringify(answers)).toMatch(/companyServiceStrength must be 0/);
+      // The companies are not linked, so the pair matches on the skill alone.
+      expect((await matchesOf('alice'))[0]).toMatchObject({ score: 1, companyFit: [], description: 'You both write Rust.' });
+    });
+  });
+
+  it('treats a run that a restart cut off as failed, so it is continued', async () => {
+    await start();
+    const memory = ctx.app.services.agentMemory;
+    await memory.startRun('cut-off', 'link-names', [], new Date().toISOString(), JSON.stringify({ task: { job: 'link-names', brief: 'x', refs: [] }, run: { refs: [], reasons: [], tables: [], companies: [] } }));
+    expect(await memory.resumable(new Date().toISOString())).toEqual([]);
+    expect(await memory.failInterrupted(new Date().toISOString())).toBe(1);
+    expect((await memory.resumable(new Date().toISOString())).map((run) => run.id)).toEqual(['cut-off']);
+
+    await join('alice', { skills: ['Neo4j'] });
+    expect(agent.resumed).toEqual([['cut-off', 'link-names']]);
   });
 
   it('keeps LangGraph checkpoints in the agent memory, readable by a new saver', async () => {
@@ -236,5 +377,34 @@ describe('matching with the agent', () => {
 
     await later.deleteThread('run-1');
     expect(await new RelateSaver(memory).getTuple(config)).toBeUndefined();
+  });
+
+  it('continues a graph from its checkpoint: finished steps are not done again', async () => {
+    await start();
+    const memory = ctx.app.services.agentMemory;
+    const State = Annotation.Root({ steps: Annotation<string[]>({ reducer: (a, b) => [...a, ...b], default: () => [] }) });
+    let reads = 0;
+    let down = true;
+    const graph = (saver: RelateSaver) =>
+      new StateGraph(State)
+        .addNode('read', () => {
+          reads++;
+          return { steps: ['read'] };
+        })
+        .addNode('decide', () => {
+          if (down) throw new Error('model timed out');
+          return { steps: ['decide'] };
+        })
+        .addEdge(START, 'read')
+        .addEdge('read', 'decide')
+        .addEdge('decide', END)
+        .compile({ checkpointer: saver });
+    const config = { configurable: { thread_id: 'run-2' } };
+    await expect(graph(new RelateSaver(memory)).invoke({ steps: [] }, config)).rejects.toThrow(/timed out/);
+
+    // Later, with a saver that has only the store to go by: no input means "go on".
+    down = false;
+    expect(await graph(new RelateSaver(memory)).invoke(null, config)).toEqual({ steps: ['read', 'decide'] });
+    expect(reads).toBe(1);
   });
 });

@@ -222,6 +222,8 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   });
   await memoryDb.open();
   const agentMemory = new AgentMemory(memoryDb);
+  const interrupted = await agentMemory.failInterrupted(new Date().toISOString());
+  if (interrupted > 0) log.info({ runs: interrupted }, 'Agent runs cut off by the last shutdown will be continued on the next sync');
   const matching = new MatchingService(db, matchStore, meetupStore, events, notifications, log, agentMemory);
   const agent = overrides.agent ?? new DeepAgentRunner(config.openai, config.matchAgent.model, new RelateSaver(agentMemory));
   if (agent.enabled) log.info({ model: agent.model, maxCandidates: config.matchAgent.maxCandidates }, 'Matching agent enabled');

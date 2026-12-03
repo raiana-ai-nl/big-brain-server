@@ -136,8 +136,10 @@ export class MeetupService {
     const placed = this.store.place(newGroups, plan.joins, now);
     this.store.logNoSlotLeft(plan.noSlotLeft, now);
     for (const group of this.store.groups()) {
+      const own = (names.get(group.skillId) ?? '').toLowerCase();
+      // The same name as a skill and as an interest is one name to the reader, so it is not listed as "also covered".
       const covered = [...subject.entries()].filter(([id, name]) => name === group.skillId && id !== group.skillId).map(([id]) => names.get(id) ?? id);
-      this.store.setCovered(group.id, [...new Set(covered)].sort());
+      this.store.setCovered(group.id, [...new Set(covered)].filter((name) => name.toLowerCase() !== own).sort());
     }
     summary.groupsCreated = plan.newGroups.length;
     summary.peoplePlaced = placed.length;

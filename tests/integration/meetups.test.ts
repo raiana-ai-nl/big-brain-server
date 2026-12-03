@@ -254,8 +254,8 @@ describe('meetups', () => {
       seen = '';
       answers: unknown[] = [];
 
-      async run(task: AgentTask, tools: Toolbox): Promise<void> {
-        this.tasks.push(task);
+      async run(task: AgentTask, tools: Toolbox, _threadId: string, resume = false): Promise<void> {
+        if (!resume) this.tasks.push(task);
         if (task.job === 'link-names') for (const name of (await tools.listUnlinkedNames()).toCompare) await tools.saveSimilarNames(name, this.links[name] ?? []);
         if (task.job === 'judge-pairs') for (const c of task.refs.filter((ref) => ref !== 'P')) await tools.savePairReview('P', c, { targetStrength: 0, description: 'You share a subject.' });
         if (task.job === 'describe-tables') {

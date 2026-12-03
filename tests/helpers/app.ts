@@ -157,7 +157,7 @@ export function batch(deviceId: string, batchId: string, overrides: Record<strin
 }
 
 /** A person with skills, the way the app's LinkedIn graph sends them. */
-export function personBatch(deviceId: string, batchId: string, person: { id: string; name: string; skills: string[]; languages?: string[]; interests?: string[]; studies?: { school: string; field?: string }[]; companies?: string[]; targets?: string[]; headline?: string },
+export function personBatch(deviceId: string, batchId: string, person: { id: string; name: string; skills: string[]; languages?: string[]; interests?: string[]; studies?: { school: string; field?: string }[]; companies?: string[]; targets?: string[]; headline?: string; job?: { company: string; title: string } },
 ) {
   const skillId = (skill: string) => `Skill:${skill.toLowerCase()}`;
   const languageId = (language: string) => `Language:${language.toLowerCase()}`;
@@ -168,7 +168,9 @@ export function personBatch(deviceId: string, batchId: string, person: { id: str
   const companyId = (company: string) => `Company:${company.toLowerCase()}`;
   const studies = (person.studies ?? []).map((study, i) => ({ ...study, id: `${person.id}:study:${i}` }));
   const schools = [...new Set(studies.map((s) => s.school))];
-  const companies = person.companies ?? [];
+  // A current job is a Role the person holds now at a Company, as the app's LinkedIn graph sends it.
+  const companies = [...new Set([...(person.companies ?? []), ...(person.job ? [person.job.company] : [])])];
+  const roleId = `${person.id}:role:0`;
   const targetId = (target: string) => `Target:${target.toLowerCase()}`;
   const targets = person.targets ?? [];
   return {
@@ -185,6 +187,7 @@ export function personBatch(deviceId: string, batchId: string, person: { id: str
       ...studies.map((s) => ({ id: s.id, labels: ['Study'], properties: s.field ? { field: s.field } : {} })),
       ...companies.map((c) => ({ id: companyId(c), labels: ['Company'], properties: { name: c, key: c.toLowerCase() } })),
       ...targets.map((t) => ({ id: targetId(t), labels: ['Target'], properties: { name: t, key: t.toLowerCase() } })),
+      ...(person.job ? [{ id: roleId, labels: ['Role'], properties: { title: person.job.title, current: true } }] : []),
     ],
     relationships: [
       ...person.skills.map((skill) => ({ type: 'HAS_SKILL', from: person.id, to: skillId(skill) })),
@@ -197,6 +200,7 @@ export function personBatch(deviceId: string, batchId: string, person: { id: str
       ]),
       ...companies.map((c) => ({ type: 'WORKED_AT', from: person.id, to: companyId(c) })),
       ...targets.map((t) => ({ type: 'HAS_TARGET', from: person.id, to: targetId(t) })),
+      ...(person.job ? [{ type: 'HELD', from: person.id, to: roleId }, { type: 'AT', from: roleId, to: companyId(person.job.company) }] : []),
     ],
   };
 }
