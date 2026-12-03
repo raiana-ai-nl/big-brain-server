@@ -156,14 +156,15 @@ export class MatchingService {
 
   /**
    * The agent's verdict on a pair. An existing match gets the points and the description, without a second push.
-   * A pair that only the agent found (targets that go together) becomes a match now, and both are told.
+   * A pair that only the agent found (targets or companies that go together) becomes a match now, and both are told.
    */
   applyReview(uid: string, otherUid: string, review: PairReview, now: string): string | undefined {
     let matchId = this.store.idOf(uid, otherUid);
-    const created = !matchId && review.targetStrength > 0;
+    const points = { target: review.targetStrength, similarCompany: review.similarCompanyStrength, companyService: review.companyServiceStrength };
+    const created = !matchId && points.target + points.similarCompany + points.companyService > 0;
     if (created) matchId = this.store.upsert(uid, otherUid, nothingShared(), randomUUID(), now, this.events.current()?.id ?? null).id;
     if (!matchId) return undefined;
-    this.store.applyReview(matchId, review.targetStrength, review.description || null, now);
+    this.store.applyReview(matchId, points, review.description || null, now);
     if (created) this.dispatch(matchId, 'MATCH_FOUND');
     return matchId;
   }
@@ -460,6 +461,7 @@ export class MatchingService {
       sharedFields: record.fields,
       similarTopics: record.similar,
       description: record.description,
+      companyFit: [...(record.similarCompanyPoints > 0 ? (['similar'] as const) : []), ...(record.companyServicePoints > 0 ? (['services'] as const) : [])],
       createdAt: record.createdAt,
       person: person
         ? { name: person.name ?? null, headline: person.headline ?? null, skills: strings(person.skills), interests: strings(person.interests) }

@@ -222,16 +222,18 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   });
   await memoryDb.open();
   const agentMemory = new AgentMemory(memoryDb);
+  const interrupted = await agentMemory.failInterrupted(new Date().toISOString());
+  if (interrupted > 0) log.info({ runs: interrupted }, 'Agent runs cut off by the last shutdown will be continued on the next sync');
   const matching = new MatchingService(db, matchStore, meetupStore, events, notifications, log, agentMemory);
   const agent = overrides.agent ?? new DeepAgentRunner(config.openai, config.matchAgent.model, new RelateSaver(agentMemory));
-  const agentMatching = new AgentMatchingService(db, agentMemory, matching, agent, notifications, config.matchAgent.maxCandidates, log);
   if (agent.enabled) log.info({ model: agent.model, maxCandidates: config.matchAgent.maxCandidates }, 'Matching agent enabled');
   const schedule = loadMeetupSchedule(config.meetup.slotsPath);
   // The venue's meeting rooms live in SQLite, with a status per room and time.
   const resources = new ResourceStore(matchStore.db);
   if (schedule) resources.sync(resourceSeeds(schedule), new Date().toISOString());
-  const meetups = new MeetupService(db, meetupStore, resources, notifications, schedule, config.meetup.minSize, log);
+  const meetups = new MeetupService(db, meetupStore, resources, notifications, schedule, config.meetup.minSize, config.meetup.maxPerPerson, log, agentMemory);
   if (schedule) log.info({ slots: schedule.slots.length, minSize: config.meetup.minSize }, 'Meetups enabled');
+  const agentMatching = new AgentMatchingService(db, agentMemory, matching, meetups, meetupStore, agent, notifications, config.matchAgent.maxCandidates, log);
   const meetings = new MeetingService(db, notifications, config.meetings, config.brainId, log);
   const sync = new SynchronisationService(
     db,

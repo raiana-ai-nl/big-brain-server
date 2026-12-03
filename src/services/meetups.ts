@@ -3,12 +3,14 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import { conflict, notFound } from '../errors.js';
 import type { Meetup, MeetupReceived } from '../schemas/meetups.js';
+import type { AgentMemory } from './agent-memory.js';
 import type { DatabaseService } from './database.js';
 import { loadOwnedDevice } from './devices.js';
 import { planMeetups, type Slot } from './meetup-planner.js';
 import type { MeetupGroup, MeetupStore, NewMeetupEvent } from './meetup-store.js';
 import type { NotificationService, PushPayload } from './notifications.js';
 import type { ResourceSeed, ResourceStore } from './resource-store.js';
+import { subjectsOf } from './subjects.js';
 import { zonedToUtc } from './venue-time.js';
 
 const DEFAULT_CAPACITY = 8;
@@ -87,7 +89,11 @@ export class MeetupService {
     private readonly notifications: NotificationService,
     private readonly schedule: MeetupSchedule | undefined,
     private readonly minSize: number,
+    /** Most tables one person is invited to. */
+    private readonly maxPerPerson: number,
     private readonly log: FastifyBaseLogger,
+    /** The agent's memory: with it, similar skills and interests count as one subject for a table. */
+    private readonly memory?: AgentMemory,
   ) {}
 
   get enabled(): boolean {
@@ -113,19 +119,31 @@ export class MeetupService {
          RETURN u.uid AS uid, collect(DISTINCT s.bb_id) AS skills`,
       ),
     );
+    // Names the agent linked ("Neo4j", "Cypher") are one subject: each person's topics are replaced by their subject.
+    const holders = new Map<string, number>();
+    for (const account of accounts) for (const id of account.skills) holders.set(id, (holders.get(id) ?? 0) + 1);
+    const subject = subjectsOf(this.memory ? await this.memory.links() : [], holders, new Set(this.store.groups().map((group) => group.skillId)));
+    const names = await this.topicNames([...subject.keys()]);
     // Planning and saving happen without a pause in between, so two runs cannot place a person twice.
     const now = new Date().toISOString();
     const plan = planMeetups({
-      people: accounts.map((a) => ({ uid: a.uid, skillIds: a.skills })),
+      people: accounts.map((a) => ({ uid: a.uid, skillIds: [...new Set(a.skills.map((id) => subject.get(id) ?? id))] })),
       groups: this.store.groups(),
       slots: this.resources.available(now).map((slot) => ({ id: slot.id, room: slot.name, startsAt: slot.startsAt, endsAt: slot.endsAt, capacity: slot.capacity })),
       minSize: this.minSize,
+      maxGroups: this.maxPerPerson,
       now,
     });
     const newGroups = plan.newGroups.map((group) => ({ ...group, id: randomUUID(), venue: schedule.venue }));
     for (const group of newGroups) this.resources.occupy(group.slot.id, group.id, now);
     const placed = this.store.place(newGroups, plan.joins, now);
     this.store.logNoSlotLeft(plan.noSlotLeft, now);
+    for (const group of this.store.groups()) {
+      const own = (names.get(group.skillId) ?? '').toLowerCase();
+      // The same name as a skill and as an interest is one name to the reader, so it is not listed as "also covered".
+      const covered = [...subject.entries()].filter(([id, name]) => name === group.skillId && id !== group.skillId).map(([id]) => names.get(id) ?? id);
+      this.store.setCovered(group.id, [...new Set(covered)].filter((name) => name.toLowerCase() !== own).sort());
+    }
     summary.groupsCreated = plan.newGroups.length;
     summary.peoplePlaced = placed.length;
     if (placed.length === 0) return summary;
@@ -149,10 +167,16 @@ export class MeetupService {
     return summary;
   }
 
-  /** The caller's meetup invite, with the room and time. Empty until they are placed in a group. */
+  private async topicNames(ids: string[]): Promise<Map<string, string>> {
+    const rows = await this.db.read('meetups.names', (tx) =>
+      tx.query<{ id: string; name: string | null }>('UNWIND $ids AS id MATCH (t:Knowledge {bb_id: id}) RETURN t.bb_id AS id, t.name AS name', { ids }),
+    );
+    return new Map(rows.map((row) => [row.id, row.name ?? row.id]));
+  }
+
+  /** The caller's meetup invites, with the room and time. Empty until they are placed in a group. */
   async list(uid: string): Promise<Meetup[]> {
-    const group = this.store.groupOf(uid);
-    return group ? [await this.view(group, uid)] : [];
+    return Promise.all(this.store.groupsOf(uid).map((group) => this.view(group, uid)));
   }
 
   /** Every meetup there is, oldest first: the caller's own (`recommended`) and the ones set up for other people. */
@@ -178,7 +202,7 @@ export class MeetupService {
   async markReceived(uid: string, meetupId: string, deviceId: string): Promise<MeetupReceived> {
     await this.db.read('meetups.received', (tx) => loadOwnedDevice(tx, uid, deviceId, { requireActive: false }));
     // 404 for a meetup the caller is not in, so its existence is not revealed.
-    if (this.store.groupOf(uid)?.id !== meetupId) throw notFound(`Meetup ${meetupId} not found`);
+    if (!this.store.groupsOf(uid).some((group) => group.id === meetupId)) throw notFound(`Meetup ${meetupId} not found`);
     const times = this.store.confirmReceived(meetupId, uid, deviceId, new Date().toISOString());
     if (!times) throw notFound(`No meetup invite was sent to device ${deviceId}`);
     return { deviceId, ...times };
@@ -242,6 +266,10 @@ export class MeetupService {
       going: count('GOING'),
       notGoing: count('NOT_GOING', true),
       pending: count('PENDING', true),
+      coveredTopics: group.coveredTopics,
+      description: group.description ?? null,
+      topics: group.topics ?? [],
+      shares: group.shares ?? [],
     };
   }
 }

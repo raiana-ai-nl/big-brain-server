@@ -41,6 +41,8 @@ export const Match = Type.Object(
     similarTopics: Type.Array(Type.Tuple([Type.String(), Type.String()])),
     /** Why the two of you match, in a sentence or two. Null until the agent has looked at the pair. */
     description: Type.Union([Type.String(), Type.Null()]),
+    /** How your two companies belong together, if they do: in the same field ("similar"), one offering what the other uses ("services"). Never set for colleagues. */
+    companyFit: Type.Array(Type.Union([Type.Literal('similar'), Type.Literal('services')])),
     createdAt: Type.String(),
     person: Type.Union([MatchedPerson, Type.Null()]),
     /** True once the two confirmed that they met in person; it unlocks GET /matches/:id/graph. */

@@ -4,6 +4,8 @@ import type { DatabaseService } from './database.js';
 export const MEMORY_SCHEMA: readonly string[] = [
   'CREATE CONSTRAINT topic_id IF NOT EXISTS FOR (n:Topic) REQUIRE n.id IS UNIQUE',
   'CREATE CONSTRAINT pair_review_key IF NOT EXISTS FOR (n:PairReview) REQUIRE n.pairKey IS UNIQUE',
+  'CREATE CONSTRAINT table_note_group IF NOT EXISTS FOR (n:TableNote) REQUIRE n.groupId IS UNIQUE',
+  'CREATE CONSTRAINT company_card_id IF NOT EXISTS FOR (n:CompanyCard) REQUIRE n.companyId IS UNIQUE',
   'CREATE CONSTRAINT run_id IF NOT EXISTS FOR (n:Run) REQUIRE n.id IS UNIQUE',
   'CREATE INDEX checkpoint_thread IF NOT EXISTS FOR (n:Checkpoint) ON (n.threadId)',
   'CREATE INDEX checkpoint_write_thread IF NOT EXISTS FOR (n:CheckpointWrite) ON (n.threadId)',
@@ -19,7 +21,36 @@ export interface Topic {
 export interface PairReview {
   pairKey: string;
   targetStrength: number;
+  /** Their companies work in the same field, and this person is a good contact for that. */
+  similarCompanyStrength: number;
+  /** One company offers what the other uses, and this person is a good contact for that. */
+  companyServiceStrength: number;
   description: string;
+  model: string;
+  at: string;
+}
+
+/** What a company does, from the profile text of its attendees. */
+export interface CompanyCard {
+  companyId: string;
+  domains: string[];
+  offers: string[];
+  serves: string[];
+  /** How many attendees it was written from. */
+  attendees: number;
+  /** Set once the company was compared with the others. */
+  linkedAt: string | null;
+}
+
+/** How two companies belong together. */
+export type CompanyRelation = 'similar' | 'services';
+
+/** What the agent wrote about a meetup table, and for how many people. */
+export interface TableNote {
+  description: string;
+  topics: string[];
+  shares: string[];
+  members: number;
   model: string;
   at: string;
 }
@@ -113,10 +144,15 @@ export class AgentMemory {
     return this.db.read('memory.review.get', (tx) =>
       tx.one<PairReview & Record<string, never>>(
         `MATCH (r:PairReview {pairKey: $pairKey})
-         RETURN r.pairKey AS pairKey, r.targetStrength AS targetStrength, r.description AS description, r.model AS model, r.at AS at`,
+         RETURN r.pairKey AS pairKey, r.targetStrength AS targetStrength, r.similarCompanyStrength AS similarCompanyStrength,
+                r.companyServiceStrength AS companyServiceStrength, r.description AS description, r.model AS model, r.at AS at`,
         { pairKey },
       ),
-    ).then((row) => (row ? { ...row, targetStrength: Number(row.targetStrength) } : undefined));
+    ).then((row) =>
+      row
+        ? { ...row, targetStrength: Number(row.targetStrength), similarCompanyStrength: Number(row.similarCompanyStrength ?? 0), companyServiceStrength: Number(row.companyServiceStrength ?? 0) }
+        : undefined,
+    );
   }
 
   /** Of these pairs, the ones that already have a verdict. */
@@ -134,6 +170,63 @@ export class AgentMemory {
     );
   }
 
+  // ---- Companies ----------------------------------------------------------
+
+  async companyCards(): Promise<CompanyCard[]> {
+    const rows = await this.db.read('memory.company.cards', (tx) =>
+      tx.query<CompanyCard & Record<string, never>>(
+        `MATCH (c:CompanyCard)
+         RETURN c.companyId AS companyId, c.domains AS domains, c.offers AS offers, c.serves AS serves, c.attendees AS attendees, c.linkedAt AS linkedAt
+         ORDER BY companyId`,
+      ),
+    );
+    return rows.map((row) => ({ ...row, attendees: Number(row.attendees), linkedAt: row.linkedAt ?? null }));
+  }
+
+  /** Stores or replaces a card. A replaced card has to be compared with the others again. */
+  async saveCompanyCard(card: Omit<CompanyCard, 'linkedAt'>, model: string, now: string): Promise<void> {
+    await this.db.write('memory.company.save', (tx) =>
+      tx.query('MERGE (c:CompanyCard {companyId: $companyId}) SET c += $props, c.linkedAt = null', { companyId: card.companyId, props: { ...card, model, at: now } }),
+    );
+  }
+
+  /** Marks the company as compared, and links it to the companies it is similar to or fits with. */
+  async saveCompanyLinks(companyId: string, similar: string[], services: string[], now: string): Promise<void> {
+    await this.db.write('memory.company.link', async (tx) => {
+      await tx.query('MATCH (c:CompanyCard {companyId: $companyId}) SET c.linkedAt = $now', { companyId, now });
+      for (const [type, ids] of [['SIMILAR_COMPANY', similar], ['SERVICE_FIT', services]] as const) {
+        for (const other of ids) {
+          await tx.query(`MATCH (a:CompanyCard {companyId: $a}), (b:CompanyCard {companyId: $b}) MERGE (a)-[r:${type}]->(b) ON CREATE SET r.at = $now`, { a: companyId, b: other, now });
+        }
+      }
+    });
+  }
+
+  /** Every pair of companies that belong together. A link counts in both directions. */
+  async companyLinks(): Promise<{ a: string; b: string; relation: CompanyRelation }[]> {
+    const rows = await this.db.read('memory.company.links', (tx) =>
+      tx.query<{ a: string; b: string; type: string }>('MATCH (a:CompanyCard)-[r:SIMILAR_COMPANY|SERVICE_FIT]->(b:CompanyCard) RETURN a.companyId AS a, b.companyId AS b, type(r) AS type'),
+    );
+    return rows.map((row) => ({ a: row.a, b: row.b, relation: row.type === 'SERVICE_FIT' ? 'services' : 'similar' }));
+  }
+
+  // ---- Table notes --------------------------------------------------------
+
+  async saveTableNote(groupId: string, note: TableNote): Promise<void> {
+    await this.db.write('memory.table.save', (tx) => tx.query('MERGE (n:TableNote {groupId: $groupId}) SET n += $props', { groupId, props: { ...note } }));
+  }
+
+  async tableNote(groupId: string): Promise<TableNote | undefined> {
+    const row = await this.db.read('memory.table.get', (tx) =>
+      tx.one<TableNote & Record<string, never>>(
+        `MATCH (n:TableNote {groupId: $groupId})
+         RETURN n.description AS description, n.topics AS topics, n.shares AS shares, n.members AS members, n.model AS model, n.at AS at`,
+        { groupId },
+      ),
+    );
+    return row ? { ...row, members: Number(row.members) } : undefined;
+  }
+
   // ---- Notes --------------------------------------------------------------
 
   async saveNote(subject: string, text: string, now: string): Promise<void> {
@@ -149,10 +242,35 @@ export class AgentMemory {
 
   // ---- Runs and their checkpoints -----------------------------------------
 
-  async startRun(id: string, kind: string, uids: string[], now: string): Promise<void> {
+  /** `saved` is the run's task and what its codes stand for, as JSON: what is needed to continue it after a failure. */
+  async startRun(id: string, kind: string, uids: string[], now: string, saved = ''): Promise<void> {
     await this.db.write('memory.run.start', (tx) =>
-      tx.query("CREATE (:Run {id: $id, kind: $kind, uids: $uids, status: 'RUNNING', startedAt: $now})", { id, kind, uids, now }),
+      tx.query("CREATE (:Run {id: $id, kind: $kind, uids: $uids, status: 'RUNNING', startedAt: $now, attempts: 1, saved: $saved})", { id, kind, uids, now, saved }),
     );
+  }
+
+  /** Failed runs that can still be continued: not older than a day, and not continued before. Oldest first. */
+  async resumable(now: string): Promise<{ id: string; kind: string; startedAt: string; saved: string }[]> {
+    const cutoff = new Date(new Date(now).getTime() - FAILED_RUN_KEPT_MS).toISOString();
+    return this.db.read('memory.run.resumable', (tx) =>
+      tx.query(
+        `MATCH (r:Run) WHERE r.status = 'FAILED' AND r.attempts = 1 AND r.startedAt >= $cutoff AND r.saved <> ''
+         RETURN r.id AS id, r.kind AS kind, r.startedAt AS startedAt, r.saved AS saved ORDER BY r.startedAt, r.id`,
+        { cutoff },
+      ),
+    );
+  }
+
+  /** At start-up: a run still marked as running was cut off by a restart, so it counts as failed and can be continued. */
+  async failInterrupted(now: string): Promise<number> {
+    const rows = await this.db.write('memory.run.interrupted', (tx) =>
+      tx.query("MATCH (r:Run) WHERE r.status = 'RUNNING' SET r.status = 'FAILED', r.endedAt = $now RETURN r.id AS id", { now }),
+    );
+    return rows.length;
+  }
+
+  async resumeRun(id: string): Promise<void> {
+    await this.db.write('memory.run.resume', (tx) => tx.query("MATCH (r:Run {id: $id}) SET r.status = 'RUNNING', r.attempts = r.attempts + 1", { id }));
   }
 
   async finishRun(id: string, status: RunStatus, now: string): Promise<void> {

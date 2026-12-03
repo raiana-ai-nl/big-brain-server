@@ -30,6 +30,13 @@ export const Meetup = Type.Object(
     going: Type.Integer({ minimum: 0 }),
     notGoing: Type.Integer({ minimum: 0 }),
     pending: Type.Integer({ minimum: 0 }),
+    /** Similar skills and interests this meetup also covers, e.g. "Cypher" at a Neo4j table. */
+    coveredTopics: Type.Array(Type.String()),
+    /** What the table will talk about, written by the agent. Null until it has looked at the table. */
+    description: Type.Union([Type.String(), Type.Null()]),
+    /** Talking points, and things the people at the table can share with each other. Nobody is named. */
+    topics: Type.Array(Type.String()),
+    shares: Type.Array(Type.String()),
   },
   { $id: 'Meetup' },
 );

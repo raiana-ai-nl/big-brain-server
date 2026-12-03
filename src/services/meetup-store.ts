@@ -12,16 +12,28 @@ export const MEETUP_EVENTS = [
   'NO_SLOT_LEFT',
   'GOING',
   'NOT_GOING',
+  'DESCRIPTION_WRITTEN',
 ] as const;
 export type MeetupEventName = (typeof MEETUP_EVENTS)[number];
 
 /** A member's answer to the invite. Everyone starts as PENDING. */
 export type MeetupDecision = 'PENDING' | 'GOING' | 'NOT_GOING';
 
-export interface MeetupGroup extends PlannerGroup {
+/** What the agent wrote about a table: what it will discuss and what its people can share. No names. */
+export interface TableDescription {
+  description: string;
+  topics: string[];
+  shares: string[];
+}
+
+export interface MeetupGroup extends PlannerGroup, Partial<TableDescription> {
   room: string;
   venue: string;
   createdAt: string;
+  /** Names of similar skills and interests this table also covers, next to its own. */
+  coveredTopics: string[];
+  /** How many people were invited when the description was written; 0 when there is none yet. */
+  describedMembers: number;
 }
 
 export interface MeetupEventRow {
@@ -79,8 +91,8 @@ type Raw = Record<string, string | number | null>;
 
 /**
  * Meetup groups in the same SQLite file as the matches: which skill and slot
- * a group has (`meetup_groups`), who is in it (`meetup_members`: invited to one
- * group at most, free to join others) and an append-only log of what happened (`meetup_events`).
+ * a group has (`meetup_groups`), who is in it (`meetup_members`: invited to a few
+ * groups, free to join others) and an append-only log of what happened (`meetup_events`).
  */
 export class MeetupStore {
   constructor(private readonly db: DatabaseSync) {
@@ -90,6 +102,10 @@ export class MeetupStore {
     if (!columns.includes('device_id')) this.db.exec('ALTER TABLE meetup_events ADD COLUMN device_id TEXT');
     // A file from before the yes/no step has no answer per member yet.
     const member = (this.db.prepare('PRAGMA table_info(meetup_members)').all() as { name: string }[]).map((c) => c.name);
+    const group = new Set((this.db.prepare('PRAGMA table_info(meetup_groups)').all() as { name: string }[]).map((c) => c.name));
+    // Added when tables got a description and similar names.
+    const added = { description: 'TEXT', topics: "TEXT NOT NULL DEFAULT '[]'", shares: "TEXT NOT NULL DEFAULT '[]'", covered_topics: "TEXT NOT NULL DEFAULT '[]'", described_members: 'INTEGER NOT NULL DEFAULT 0' };
+    for (const [name, type] of Object.entries(added)) if (!group.has(name)) this.db.exec(`ALTER TABLE meetup_groups ADD COLUMN ${name} ${type}`);
     if (!member.includes('decision')) this.db.exec("ALTER TABLE meetup_members ADD COLUMN decision TEXT NOT NULL DEFAULT 'PENDING'");
     if (!member.includes('decided_at')) this.db.exec('ALTER TABLE meetup_members ADD COLUMN decided_at TEXT');
     // A file from when a person could only be in one meetup: rebuilt so they can also join others. All rows were invites.
@@ -128,15 +144,20 @@ export class MeetupStore {
       capacity: row.capacity as number,
       createdAt: row.created_at as string,
       memberUids: members.filter((m) => m.group_id === row.id).map((m) => m.uid as string),
+      coveredTopics: JSON.parse(row.covered_topics as string) as string[],
+      describedMembers: row.described_members as number,
+      ...(row.description ? { description: row.description as string, topics: JSON.parse(row.topics as string) as string[], shares: JSON.parse(row.shares as string) as string[] } : {}),
     }));
   }
 
-  /** The group this account was invited to, if any. */
-  groupOf(uid: string): MeetupGroup | undefined {
-    return this.groups().find((group) => group.memberUids.includes(uid));
+  /** The groups this account was invited to, the earliest one first. */
+  groupsOf(uid: string): MeetupGroup[] {
+    return this.groups()
+      .filter((group) => group.memberUids.includes(uid))
+      .sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.id.localeCompare(b.id));
   }
 
-  /** Creates the groups and adds the members in one step. A person already in a group is left where they are. */
+  /** Creates the groups and adds the members in one step. Someone already invited to a group is not added to it twice. */
   place(
     newGroups: { id: string; skillId: string; slot: Slot; venue: string; uids: string[] }[],
     joins: { groupId: string; uid: string }[],
@@ -145,7 +166,7 @@ export class MeetupStore {
     return atomic(this.db, () => {
       const placed: { groupId: string; uid: string }[] = [];
       const add = (groupId: string, uid: string) => {
-        if (this.db.prepare('SELECT 1 FROM meetup_members WHERE uid = ? AND invited = 1').get(uid)) return;
+        if (this.db.prepare('SELECT 1 FROM meetup_members WHERE uid = ? AND group_id = ? AND invited = 1').get(uid, groupId)) return;
         // Someone who had joined this group on their own becomes invited and keeps their answer.
         this.db
           .prepare('INSERT INTO meetup_members (uid, group_id, joined_at) VALUES (?, ?, ?) ON CONFLICT (uid, group_id) DO UPDATE SET invited = 1')
@@ -165,6 +186,21 @@ export class MeetupStore {
       }
       for (const join of joins) add(join.groupId, join.uid);
       return placed;
+    });
+  }
+
+  /** The similar names a table covers, refreshed whenever people are placed. */
+  setCovered(groupId: string, names: string[]): void {
+    this.db.prepare('UPDATE meetup_groups SET covered_topics = ? WHERE id = ?').run(JSON.stringify(names), groupId);
+  }
+
+  /** Saves what the agent wrote about a table, for the number of people it was written for. */
+  describe(groupId: string, text: TableDescription, members: number, now: string): void {
+    atomic(this.db, () => {
+      this.db
+        .prepare('UPDATE meetup_groups SET description = ?, topics = ?, shares = ?, described_members = ? WHERE id = ?')
+        .run(text.description, JSON.stringify(text.topics), JSON.stringify(text.shares), members, groupId);
+      this.insertEvent({ groupId, event: 'DESCRIPTION_WRITTEN' }, now);
     });
   }
 
