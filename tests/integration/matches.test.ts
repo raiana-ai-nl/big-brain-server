@@ -77,8 +77,8 @@ describe('matches', () => {
     expect(sent!.tokens.sort()).toEqual([token('alice'), token('bob')].sort());
     expect(sent!.payload).toEqual({
       event: 'MATCH_FOUND',
-      data: { matchId: mine.id, score: '1' },
-      alert: { title: 'Big Brain', body: 'You have a new match (score 1)' },
+      data: { matchId: mine.id, score: '1', fit: '40' },
+      alert: { title: 'Big Brain', body: 'You have a new match (40% fit)' },
     });
     expect(JSON.stringify(sent)).not.toMatch(/Alice|Bob|Neo4j/);
     expect(await notified()).toEqual([

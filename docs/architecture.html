@@ -343,7 +343,7 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
       <div class="stage"><span class="k">matching</span><h3>Find matches</h3><p>Other accounts whose Person shares a Skill or an Interest (meeting topics included) with the pusher's are collected; after the commit each pair gets one row in the SQLite <code>matches</code> table.</p></div>
       <div class="stage"><span class="k">versioning</span><h3>Version bump</h3><p>If anything changed, the graph version goes up by exactly one. Re-sending a push changes nothing.</p></div>
       <div class="stage"><span class="k">after commit</span><h3>Notify matches</h3><p>For each new match, <code>MATCH_FOUND</code> goes to both people's devices via FCM, outside the transaction.</p></div>
-      <div class="stage"><span class="k">after commit</span><h3>Place in a meetup</h3><p>People who share a skill get one group with a room and time from the slots file, and a push invite on their phones; the app reads the room and time from <code>GET /meetups</code>. Groups and invites are logged in SQLite.</p></div>
+      <div class="stage"><span class="k">after commit</span><h3>Place in a meetup</h3><p>People who share a skill or an interest get one group with a room and time from the slots file, and a push invite on their phones; the app reads the room and time from <code>GET /meetups</code>. Groups and invites are logged in SQLite.</p></div>
     </div>
   </section>
 

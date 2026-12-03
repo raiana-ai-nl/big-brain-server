@@ -6,6 +6,7 @@ import { loadConfig, type AppConfig } from '../../src/config.js';
 import type { PushDeliveryResult, PushPayload, PushTransport } from '../../src/services/notifications.js';
 import { publicProperties } from '../../src/services/reconciliation.js';
 import type { TopicExtraction, TopicExtractor } from '../../src/services/topics.js';
+import type { AgentRunner } from '../../src/services/match-agent.js';
 import type { Transcriber, Transcription, TranscriptionInput } from '../../src/services/transcription.js';
 import { InvalidTokenError, type IdentityVerifier, type VerifiedIdentity } from '../../src/types/identity.js';
 
@@ -87,7 +88,7 @@ export function tempDir(prefix = 'bigbrain-test-'): string {
 export function testConfig(dbPath: string, env: Record<string, string> = {}): AppConfig {
   // Meetups stay off unless a test points at its own slots file.
   const noSlots = path.join(path.dirname(dbPath), 'no-slots.json');
-  return loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'silent', RELATE_DB_PATH: dbPath, API_DOCS_ENABLED: 'false', MEETUP_SLOTS_PATH: noSlots, ...env });
+  return loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'silent', RELATE_DB_PATH: dbPath, API_DOCS_ENABLED: 'false', MEETUP_SLOTS_PATH: noSlots, EVENTS_PATH: `${noSlots}.no-events`, ...env });
 }
 
 export interface TestContext {
@@ -98,7 +99,7 @@ export interface TestContext {
 }
 
 export async function createTestApp(
-  options: { dbPath?: string; env?: Record<string, string>; transcriber?: Transcriber; topics?: TopicExtractor } = {},
+  options: { dbPath?: string; env?: Record<string, string>; transcriber?: Transcriber; topics?: TopicExtractor; agent?: AgentRunner } = {},
 ): Promise<TestContext> {
   const dbPath = options.dbPath ?? path.join(tempDir(), 'relate');
   const verifier = new FakeVerifier();
@@ -109,6 +110,8 @@ export async function createTestApp(
     logger: false,
     ...(options.transcriber ? { transcriber: options.transcriber } : {}),
     ...(options.topics ? { topics: options.topics } : {}),
+    // No agent unless the test brings one: the real one would call OpenAI.
+    agent: options.agent ?? { enabled: false, model: 'none', run: async () => undefined },
   });
   await app.ready();
   return { app, verifier, push, dbPath };
@@ -154,23 +157,46 @@ export function batch(deviceId: string, batchId: string, overrides: Record<strin
 }
 
 /** A person with skills, the way the app's LinkedIn graph sends them. */
-export function personBatch(deviceId: string, batchId: string, person: { id: string; name: string; skills: string[]; languages?: string[] }) {
+export function personBatch(deviceId: string, batchId: string, person: { id: string; name: string; skills: string[]; languages?: string[]; interests?: string[]; studies?: { school: string; field?: string }[]; companies?: string[]; targets?: string[]; headline?: string },
+) {
   const skillId = (skill: string) => `Skill:${skill.toLowerCase()}`;
   const languageId = (language: string) => `Language:${language.toLowerCase()}`;
   const languages = person.languages ?? [];
+  const interestId = (interest: string) => `Interest:${interest.toLowerCase()}`;
+  const interests = person.interests ?? [];
+  const schoolId = (school: string) => `School:${school.toLowerCase()}`;
+  const companyId = (company: string) => `Company:${company.toLowerCase()}`;
+  const studies = (person.studies ?? []).map((study, i) => ({ ...study, id: `${person.id}:study:${i}` }));
+  const schools = [...new Set(studies.map((s) => s.school))];
+  const companies = person.companies ?? [];
+  const targetId = (target: string) => `Target:${target.toLowerCase()}`;
+  const targets = person.targets ?? [];
   return {
     deviceId,
     batchId,
     sequence: 1,
     timestamp: '2026-11-28T12:00:00Z',
     nodes: [
-      { id: person.id, labels: ['Person'], properties: { name: person.name, headline: `${person.name}'s headline` } },
+      { id: person.id, labels: ['Person'], properties: { name: person.name, headline: person.headline ?? `${person.name}'s headline` } },
       ...person.skills.map((skill) => ({ id: skillId(skill), labels: ['Skill'], properties: { name: skill, key: skill.toLowerCase() } })),
       ...languages.map((l) => ({ id: languageId(l), labels: ['Language'], properties: { name: l, key: l.toLowerCase() } })),
+      ...interests.map((i) => ({ id: interestId(i), labels: ['Interest'], properties: { name: i, key: i.toLowerCase() } })),
+      ...schools.map((s) => ({ id: schoolId(s), labels: ['School'], properties: { name: s, key: s.toLowerCase() } })),
+      ...studies.map((s) => ({ id: s.id, labels: ['Study'], properties: s.field ? { field: s.field } : {} })),
+      ...companies.map((c) => ({ id: companyId(c), labels: ['Company'], properties: { name: c, key: c.toLowerCase() } })),
+      ...targets.map((t) => ({ id: targetId(t), labels: ['Target'], properties: { name: t, key: t.toLowerCase() } })),
     ],
     relationships: [
       ...person.skills.map((skill) => ({ type: 'HAS_SKILL', from: person.id, to: skillId(skill) })),
       ...languages.map((l) => ({ type: 'SPEAKS', from: person.id, to: languageId(l) })),
+      ...interests.map((i) => ({ type: 'INTERESTED_IN', from: person.id, to: interestId(i) })),
+      ...schools.map((s) => ({ type: 'STUDIED_AT', from: person.id, to: schoolId(s) })),
+      ...studies.flatMap((s) => [
+        { type: 'STUDIED', from: person.id, to: s.id },
+        { type: 'AT', from: s.id, to: schoolId(s.school) },
+      ]),
+      ...companies.map((c) => ({ type: 'WORKED_AT', from: person.id, to: companyId(c) })),
+      ...targets.map((t) => ({ type: 'HAS_TARGET', from: person.id, to: targetId(t) })),
     ],
   };
 }

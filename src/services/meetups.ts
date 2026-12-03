@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
-import { notFound } from '../errors.js';
+import { conflict, notFound } from '../errors.js';
 import type { Meetup, MeetupReceived } from '../schemas/meetups.js';
 import type { DatabaseService } from './database.js';
 import { loadOwnedDevice } from './devices.js';
@@ -73,10 +73,11 @@ export function loadMeetupSchedule(filePath: string): MeetupSchedule | undefined
 }
 
 /**
- * Puts people who share a skill into meetup groups, each with a room and time
+ * Puts people who share a skill or an interest into meetup groups, each with a room and time
  * from the schedule, and pushes an invite to every newly placed person's
- * phones. The app reads the invite from the API. There is no accept step, and
- * nobody is moved once placed.
+ * phones. The app reads the invite from the API. Each person answers going or
+ * not going; nobody is moved once placed, whatever they answer. A person may
+ * also say they go to a meetup they were not invited to, while it has room.
  */
 export class MeetupService {
   constructor(
@@ -104,9 +105,11 @@ export class MeetupService {
     if (!schedule) return summary;
 
     const accounts = await this.db.read('meetups.people', (tx) =>
+      // Skills and interests are grouped the same way: their ids ("Skill:neo4j", "Interest:ontology") never clash.
       tx.query<{ uid: string; skills: string[] }>(
         `MATCH (u:SystemUser)
-         MATCH (p:Knowledge {bb_id: u.personId})-[:HAS_SKILL]->(s:Skill)
+         MATCH (p:Knowledge {bb_id: u.personId})-[:HAS_SKILL|INTERESTED_IN]->(s:Knowledge)
+         WHERE s:Skill OR s:Interest
          RETURN u.uid AS uid, collect(DISTINCT s.bb_id) AS skills`,
       ),
     );
@@ -149,7 +152,26 @@ export class MeetupService {
   /** The caller's meetup invite, with the room and time. Empty until they are placed in a group. */
   async list(uid: string): Promise<Meetup[]> {
     const group = this.store.groupOf(uid);
-    return group ? [await this.view(group)] : [];
+    return group ? [await this.view(group, uid)] : [];
+  }
+
+  /** Every meetup there is, oldest first: the caller's own (`recommended`) and the ones set up for other people. */
+  async all(uid: string): Promise<Meetup[]> {
+    return Promise.all(this.store.groups().map((group) => this.view(group, uid)));
+  }
+
+  /** The caller says whether they will go, to their own meetup or any other. They may change it until it starts. */
+  async decide(uid: string, meetupId: string, going: boolean): Promise<Meetup> {
+    const group = this.store.groups().find((g) => g.id === meetupId);
+    if (!group) throw notFound(`Meetup ${meetupId} not found`);
+    const now = new Date().toISOString();
+    if (group.startsAt <= now) throw conflict('This meetup has already started');
+    // Someone who was not invited takes a seat only while one is free; the invited always keep theirs.
+    const answers = this.store.decisions(group.id);
+    const seated = answers.filter((a) => a.invited || a.decision === 'GOING');
+    if (going && !seated.some((a) => a.uid === uid) && seated.length >= group.capacity) throw conflict('This meetup is full');
+    this.store.decide(group.id, uid, going ? 'GOING' : 'NOT_GOING', now);
+    return this.view(group, uid);
   }
 
   /** The phone confirms it received the invite for this meetup on this device. */
@@ -197,19 +219,29 @@ export class MeetupService {
     }
   }
 
-  private async view(group: MeetupGroup): Promise<Meetup> {
-    const skill = await this.db.read('meetups.skill', (tx) =>
-      tx.one<{ name: string | null }>('MATCH (s:Knowledge {bb_id: $id}) RETURN s.name AS name', { id: group.skillId }),
+  private async view(group: MeetupGroup, uid: string): Promise<Meetup> {
+    // The group's skill_id holds the id of what its people share: a Skill or an Interest.
+    const shared = await this.db.read('meetups.shared', (tx) =>
+      tx.one<{ name: string | null; labels: string[] }>('MATCH (s:Knowledge {bb_id: $id}) RETURN s.name AS name, labels(s) AS labels', { id: group.skillId }),
     );
+    const isInterest = shared?.labels.includes('Interest') ?? false;
+    const decisions = this.store.decisions(group.id);
+    const count = (decision: string, invitedOnly = false) => decisions.filter((d) => d.decision === decision && (d.invited || !invitedOnly)).length;
     return {
       id: group.id,
-      skill: skill?.name ?? null,
+      skill: isInterest ? null : (shared?.name ?? null),
+      interest: isInterest ? (shared?.name ?? null) : null,
       room: group.room,
       venue: group.venue,
       startsAt: group.startsAt,
       endsAt: group.endsAt,
       timezone: this.schedule?.timezone ?? 'UTC',
       people: group.memberUids.length,
+      recommended: group.memberUids.includes(uid),
+      myDecision: decisions.find((d) => d.uid === uid)?.decision ?? 'PENDING',
+      going: count('GOING'),
+      notGoing: count('NOT_GOING', true),
+      pending: count('PENDING', true),
     };
   }
 }

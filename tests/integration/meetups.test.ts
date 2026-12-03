@@ -33,9 +33,9 @@ describe('meetups', () => {
   }
 
   /** Registers a phone (with a push token unless told not to) and pushes the person's graph; waits for the background work. */
-  async function join(user: User, skills: string[], options: { batchId?: string; pushToken?: boolean } = {}) {
+  async function join(user: User, skills: string[], options: { batchId?: string; pushToken?: boolean; interests?: string[] } = {}) {
     const deviceId = `${user}-phone`;
-    const person = { id: `${user}-id`, name: user, skills };
+    const person = { id: `${user}-id`, name: user, skills, interests: options.interests ?? [] };
     await registerDevice(ctx.app, user, { deviceId, personId: person.id, ...(options.pushToken === false ? {} : { pushToken: token(user) }) });
     const res = await call(user, 'POST', '/sync/push', personBatch(deviceId, options.batchId ?? 'b1', person));
     expect(res.statusCode).toBe(200);
@@ -74,12 +74,18 @@ describe('meetups', () => {
       {
         id: group!.id,
         skill: 'Neo4j',
+        interest: null,
         room: 'Room A',
         venue: 'Conference Centre, Street 1',
         startsAt: '2099-06-01T08:00:00.000Z',
         endsAt: '2099-06-01T08:30:00.000Z',
         timezone: 'Europe/Amsterdam',
         people: 2,
+        recommended: true,
+        myDecision: 'PENDING',
+        going: 0,
+        notGoing: 0,
+        pending: 2,
       },
     ]);
     expect((await meetupsOf('bob'))[0].id).toBe(group!.id);
@@ -91,6 +97,143 @@ describe('meetups', () => {
       ['INVITE_SENT', 'uid-alice', 'alice-phone', null],
       ['INVITE_SENT', 'uid-bob', 'bob-phone', null],
     ]);
+  });
+
+  it('groups people who share only an interest, and says so in the invite', async () => {
+    await start();
+    await join('alice', ['Rust'], { interests: ['Ontology'] });
+    await join('bob', ['Figma'], { interests: ['Ontology'] });
+    expect(groups()[0]).toMatchObject({ skillId: 'Interest:ontology', slotId: 'a1', memberUids: ['uid-alice', 'uid-bob'] });
+    expect(await meetupsOf('bob')).toMatchObject([{ skill: null, interest: 'Ontology', room: 'Room A', people: 2 }]);
+    expect(invites()).toHaveLength(2);
+  });
+
+  it('lets a later person join an interest group like a skill group', async () => {
+    await start({ minSize: 2 });
+    await join('alice', ['Neo4j'], { interests: ['Ontology'] });
+    await join('mallory', ['Cobol'], { interests: ['Ontology'] });
+    await join('bob', ['Neo4j'], { interests: ['Ontology'] });
+    // Alice and Mallory were placed on the interest first; Bob joins them, since Alice is no longer free for a skill group.
+    expect(groups()).toHaveLength(1);
+    expect(groups()[0]).toMatchObject({ skillId: 'Interest:ontology', memberUids: ['uid-alice', 'uid-mallory', 'uid-bob'] });
+  });
+
+  it('records each person\'s answer, and counts invited, going, not going and pending', async () => {
+    await start();
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    await join('mallory', ['Neo4j']);
+    const id = groups()[0]!.id;
+    const decide = (user: User, going: boolean) => call(user, 'POST', `/meetups/${id}/decision`, { going });
+    expect((await meetupsOf('alice'))[0]).toMatchObject({ people: 3, myDecision: 'PENDING', going: 0, notGoing: 0, pending: 3 });
+
+    const yes = await decide('alice', true);
+    expect(yes.statusCode).toBe(200);
+    expect(yes.json()).toMatchObject({ id, myDecision: 'GOING', going: 1, notGoing: 0, pending: 2 });
+    await decide('bob', false);
+    // Each sees their own answer and the same counts; Mallory has not answered.
+    expect((await meetupsOf('bob'))[0]).toMatchObject({ people: 3, myDecision: 'NOT_GOING', going: 1, notGoing: 1, pending: 1 });
+    expect((await meetupsOf('mallory'))[0]).toMatchObject({ myDecision: 'PENDING', going: 1, notGoing: 1, pending: 1 });
+
+    // The same answer again is not logged twice; a changed answer is.
+    await decide('alice', true);
+    await decide('bob', true);
+    expect((await meetupsOf('bob'))[0]).toMatchObject({ myDecision: 'GOING', going: 2, notGoing: 0, pending: 1 });
+    expect(events().filter(([event]) => event === 'GOING' || event === 'NOT_GOING')).toEqual([
+      ['GOING', 'uid-alice', null, null],
+      ['NOT_GOING', 'uid-bob', null, null],
+      ['GOING', 'uid-bob', null, null],
+    ]);
+    // Declining never takes someone out of the group.
+    expect(groups()[0]!.memberUids).toHaveLength(3);
+  });
+
+  it('takes an answer only for a meetup that exists, and only before it starts', async () => {
+    await start();
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    await join('dave', ['Cobol']);
+    const id = groups()[0]!.id;
+    expect((await call('alice', 'POST', '/meetups/unknown/decision', { going: true })).statusCode).toBe(404);
+    expect((await call('alice', 'POST', `/meetups/${id}/decision`, {})).statusCode).toBe(400);
+
+    ctx.app.services.matchStore.db.prepare("UPDATE meetup_groups SET starts_at = '2000-01-01T10:00:00.000Z'").run();
+    expect((await call('alice', 'POST', `/meetups/${id}/decision`, { going: true })).statusCode).toBe(409);
+    expect((await meetupsOf('alice'))[0]).toMatchObject({ myDecision: 'PENDING', pending: 2 });
+  });
+
+  it('lists every meetup, marking the caller\'s own as recommended', async () => {
+    await start();
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    await join('mallory', ['Cobol']);
+    await join('dave', ['Cobol']);
+    const all = async (user: User) => (await call(user, 'GET', '/meetups/all')).json().meetups as { skill: string; recommended: boolean; room: string; people: number; myDecision: string }[];
+    await call('alice', 'POST', `/meetups/${groups()[0]!.id}/decision`, { going: true });
+
+    expect((await all('alice')).map((m) => [m.skill, m.room, m.recommended, m.people, m.myDecision])).toEqual([
+      ['Neo4j', 'Room A', true, 2, 'GOING'],
+      ['Cobol', 'Room B', false, 2, 'PENDING'],
+    ]);
+    expect((await all('dave')).map((m) => [m.skill, m.recommended])).toEqual([['Neo4j', false], ['Cobol', true]]);
+    // The recommended list stays the caller's own only, and nobody is named in either.
+    expect(await meetupsOf('alice')).toHaveLength(1);
+    expect(JSON.stringify(await all('alice'))).not.toMatch(/uid-|alice|bob|mallory|dave/);
+  });
+
+  it('lets a person go to a meetup they were not invited to, next to their own', async () => {
+    await start();
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    await join('mallory', ['Cobol']);
+    await join('dave', ['Cobol']);
+    const [neo4j, cobol] = groups();
+    const all = async (user: User) => (await call(user, 'GET', '/meetups/all')).json().meetups as { id: string; recommended: boolean; people: number; myDecision: string; going: number; pending: number }[];
+
+    const joined = await call('alice', 'POST', `/meetups/${cobol!.id}/decision`, { going: true });
+    expect(joined.statusCode).toBe(200);
+    // Still not her recommended one, and the invited count stays: she is counted as going only.
+    expect(joined.json()).toMatchObject({ id: cobol!.id, recommended: false, people: 2, myDecision: 'GOING', going: 1, pending: 2 });
+    expect((await all('dave'))[1]).toMatchObject({ people: 2, going: 1, pending: 2 });
+    expect(await meetupsOf('alice')).toMatchObject([{ id: neo4j!.id, recommended: true, myDecision: 'PENDING' }]);
+    expect(groups()[1]!.memberUids).toEqual(['uid-dave', 'uid-mallory']);
+    expect(events().filter(([event]) => event === 'GOING')).toEqual([['GOING', 'uid-alice', null, null]]);
+
+    // She can change her mind there too, and answer her own separately.
+    await call('alice', 'POST', `/meetups/${cobol!.id}/decision`, { going: false });
+    await call('alice', 'POST', `/meetups/${neo4j!.id}/decision`, { going: true });
+    expect((await all('alice')).map((m) => [m.recommended, m.myDecision, m.going])).toEqual([[true, 'GOING', 1], [false, 'NOT_GOING', 0]]);
+  });
+
+  it('refuses someone who was not invited once the meetup is full', async () => {
+    await start({ schedule: { ...SCHEDULE, slots: [{ ...SCHEDULE.slots[0], capacity: 2 }, SCHEDULE.slots[1]] } });
+    await join('alice', ['Neo4j']);
+    await join('bob', ['Neo4j']);
+    await join('mallory', ['Cobol']);
+    const id = groups()[0]!.id;
+    const res = await call('mallory', 'POST', `/meetups/${id}/decision`, { going: true });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().message).toMatch(/full/);
+    // The invited keep their seat whatever happens.
+    expect((await call('alice', 'POST', `/meetups/${id}/decision`, { going: true })).statusCode).toBe(200);
+  });
+
+  it('upgrades a meetup file from when a person could only be in one meetup', async () => {
+    const dir = tempDir();
+    const dbFile = path.join(dir, 'matches.sqlite');
+    const { DatabaseSync } = await import('node:sqlite');
+    const old = new DatabaseSync(dbFile);
+    old.exec(`CREATE TABLE meetup_members (uid TEXT PRIMARY KEY, group_id TEXT NOT NULL, joined_at TEXT NOT NULL);
+      INSERT INTO meetup_members VALUES ('uid-alice', 'g1', '2026-12-01T10:00:00.000Z');`);
+    old.close();
+    const { MeetupStore } = await import('../../src/services/meetup-store.js');
+    const db = new DatabaseSync(dbFile);
+    const store = new MeetupStore(db);
+    expect(store.decisions('g1')).toEqual([{ uid: 'uid-alice', decision: 'PENDING', invited: true }]);
+    store.decide('g2', 'uid-alice', 'GOING', '2026-12-01T11:00:00.000Z');
+    expect(store.decisions('g2')).toEqual([{ uid: 'uid-alice', decision: 'GOING', invited: false }]);
+    db.close();
+    ctx = await createTestApp();
   });
 
   it('adds a later person to the existing group and invites only them', async () => {

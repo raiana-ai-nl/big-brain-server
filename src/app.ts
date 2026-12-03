@@ -12,6 +12,8 @@ import { brainRoutes } from './routes/brain.js';
 import { debugKgRoutes } from './routes/debug-kg.js';
 import { deviceRoutes } from './routes/devices.js';
 import { healthRoutes } from './routes/health.js';
+import { eventRoutes } from './routes/events.js';
+import { knowledgeRoutes } from './routes/knowledge.js';
 import { matchRoutes } from './routes/matches.js';
 import { meetupRoutes } from './routes/meetups.js';
 import { joinLinkRoutes, meetingRoutes } from './routes/meetings.js';
@@ -22,6 +24,7 @@ import { transcriptionRoutes } from './routes/transcriptions.js';
 import { ErrorResponse } from './schemas/common.js';
 import { Device } from './schemas/devices.js';
 import { Match } from './schemas/matches.js';
+import { Event } from './schemas/events.js';
 import { Meetup } from './schemas/meetups.js';
 import { SyncResult } from './schemas/sync.js';
 import { AccessPolicy } from './services/access-policy.js';
@@ -33,11 +36,17 @@ import { initFirebase } from './services/firebase.js';
 import { MatchStore } from './services/match-store.js';
 import { MatchingService } from './services/matching.js';
 import { MeetupStore } from './services/meetup-store.js';
+import { EventStore, loadEventsFile } from './services/event-store.js';
+import { KnowledgeScores } from './services/knowledge-scores.js';
 import { loadMeetupSchedule, MeetupService, resourceSeeds } from './services/meetups.js';
 import { ResourceStore } from './services/resource-store.js';
 import { MeetingService } from './services/meetings.js';
 import { NotificationService, type PushTransport } from './services/notifications.js';
 import { SerialQueue } from './services/queue.js';
+import { AgentMatchingService } from './services/agent-matching.js';
+import { AgentMemory, MEMORY_SCHEMA } from './services/agent-memory.js';
+import { DeepAgentRunner, type AgentRunner } from './services/match-agent.js';
+import { RelateSaver } from './services/relate-checkpointer.js';
 import { AdditiveReconciliationService } from './services/reconciliation.js';
 import { StatusService } from './services/status.js';
 import { SynchronisationService } from './services/synchronisation.js';
@@ -55,6 +64,8 @@ export interface AppOverrides {
   transcriber?: Transcriber;
   /** Replace OpenAI topic extraction (tests). */
   topics?: TopicExtractor;
+  /** Replace the matching agent (tests). */
+  agent?: AgentRunner;
   /** Fastify logger option (tests pass false). */
   logger?: FastifyServerOptions['logger'];
 }
@@ -69,6 +80,7 @@ export interface AppServices {
   matchStore: MatchStore;
   meetups: MeetupService;
   meetupStore: MeetupStore;
+  events: EventStore;
   resources: ResourceStore;
   notifications: NotificationService;
   meetings: MeetingService;
@@ -76,6 +88,8 @@ export interface AppServices {
   transcriber: Transcriber;
   topics: TopicExtractor;
   status: StatusService;
+  agentMemory: AgentMemory;
+  agentMatching: AgentMatchingService;
 }
 
 export type App = FastifyInstance & { services: AppServices };
@@ -114,6 +128,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   app.addSchema(SyncResult);
   app.addSchema(Match);
   app.addSchema(Meetup);
+  app.addSchema(Event);
 
   app.addHook('onSend', async (request, reply) => {
     reply.header('x-request-id', request.id);
@@ -196,7 +211,21 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   const notifications = new NotificationService(db, push, log);
   const matchStore = new MatchStore(config.matchDbPath);
   const meetupStore = new MeetupStore(matchStore.db);
-  const matching = new MatchingService(db, matchStore, meetupStore, notifications, log);
+  // The events live in SQLite too, kept in line with the organisers' file on every start.
+  const events = new EventStore(matchStore.db);
+  const eventsFile = loadEventsFile(config.eventsPath);
+  if (eventsFile) events.sync(eventsFile, new Date().toISOString());
+  // The agent's memory is a second Relate store with its own queue, so agent work never holds up a sync.
+  const memoryDb = new DatabaseService(config.agentMemoryDbPath, new SerialQueue(config.queue.maxPending), log, {
+    statementTimeoutMs: config.queue.statementTimeoutMs,
+    schema: MEMORY_SCHEMA,
+  });
+  await memoryDb.open();
+  const agentMemory = new AgentMemory(memoryDb);
+  const matching = new MatchingService(db, matchStore, meetupStore, events, notifications, log, agentMemory);
+  const agent = overrides.agent ?? new DeepAgentRunner(config.openai, config.matchAgent.model, new RelateSaver(agentMemory));
+  const agentMatching = new AgentMatchingService(db, agentMemory, matching, agent, notifications, config.matchAgent.maxCandidates, log);
+  if (agent.enabled) log.info({ model: agent.model, maxCandidates: config.matchAgent.maxCandidates }, 'Matching agent enabled');
   const schedule = loadMeetupSchedule(config.meetup.slotsPath);
   // The venue's meeting rooms live in SQLite, with a status per room and time.
   const resources = new ResourceStore(matchStore.db);
@@ -212,6 +241,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     matching,
     meetups,
     meetings,
+    agentMatching,
     config,
     log,
   );
@@ -233,6 +263,7 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
   app.addHook('onClose', async () => {
     await notifications.drain(Math.min(10_000, config.shutdownTimeoutMs / 2));
     await db.close();
+    await memoryDb.close();
     matchStore.close();
     await firebase?.close();
   });
@@ -254,6 +285,8 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
       await api.register(syncRoutes, { sync });
       await api.register(brainRoutes, { sync });
       await api.register(matchRoutes, { matching });
+      await api.register(eventRoutes, { events });
+      await api.register(knowledgeRoutes, { knowledge: new KnowledgeScores(db), matchStore });
       await api.register(meetupRoutes, { meetups });
       await api.register(meetingRoutes, { meetings });
       await api.register(transcriptionRoutes, { transcriber, maxAudioBytes: config.transcription.maxAudioBytes });
@@ -262,6 +295,6 @@ export async function buildApp(config: AppConfig, overrides: AppOverrides = {}):
     { prefix: '/api/v1' },
   );
 
-  const services: AppServices = { config, queue, db, devices, sync, matching, matchStore, meetups, meetupStore, resources, notifications, meetings, access, transcriber, topics, status };
+  const services: AppServices = { config, queue, db, devices, sync, matching, matchStore, meetups, meetupStore, resources, events, notifications, meetings, access, transcriber, topics, status, agentMemory, agentMatching };
   return Object.assign(app, { services });
 }

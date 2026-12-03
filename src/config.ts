@@ -16,6 +16,14 @@ export interface AppConfig {
   relateDbPath: string;
   /** SQLite file with the matches and their event log (MATCH_DB_PATH). Defaults to matches.sqlite next to the Relate store. */
   matchDbPath: string;
+  /** The agent's own Relate store: its findings and checkpoints (AGENT_MEMORY_DB_PATH). Defaults to agent-memory next to the Relate store. */
+  agentMemoryDbPath: string;
+  matchAgent: {
+    /** OpenAI model the matching agent runs on (OPENAI_MATCH_MODEL). */
+    model: string;
+    /** Most pairs the agent judges after one sync (MATCH_AGENT_MAX_CANDIDATES). */
+    maxCandidates: number;
+  };
   firebase: {
     /** Path to the service account JSON (GOOGLE_APPLICATION_CREDENTIALS). */
     credentialsPath: string | undefined;
@@ -42,6 +50,8 @@ export interface AppConfig {
     /** Fewest people who must share a skill before a group is formed. */
     minSize: number;
   };
+  /** JSON file with the events and which one is on now (EVENTS_PATH). No file: matches carry no event. */
+  eventsPath: string;
   /** Identifier of the central brain served by this instance. */
   brainId: string;
   access: {
@@ -188,6 +198,11 @@ export function loadConfig(env: Env = process.env): AppConfig {
     tls: { enabled: tlsEnabled, certPath, keyPath },
     relateDbPath,
     matchDbPath: path.resolve(str(env, 'MATCH_DB_PATH', path.join(path.dirname(relateDbPath), 'matches.sqlite'))),
+    agentMemoryDbPath: path.resolve(str(env, 'AGENT_MEMORY_DB_PATH', path.join(path.dirname(relateDbPath), 'agent-memory'))),
+    matchAgent: {
+      model: str(env, 'OPENAI_MATCH_MODEL', str(env, 'OPENAI_TOPICS_MODEL', 'gpt-6-luna')),
+      maxCandidates: int(env, 'MATCH_AGENT_MAX_CANDIDATES', 5, 1, 50),
+    },
     firebase: {
       credentialsPath: credentialsPath ? path.resolve(credentialsPath) : undefined,
       projectId: optStr(env, 'FIREBASE_PROJECT_ID'),
@@ -206,6 +221,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
       slotsPath: path.resolve(str(env, 'MEETUP_SLOTS_PATH', './config/meetup-slots.json')),
       minSize: int(env, 'MEETUP_MIN_SIZE', 3, 2, 1000),
     },
+    eventsPath: path.resolve(str(env, 'EVENTS_PATH', './config/events.json')),
     brainId,
     access: {
       allowedUids: list(env, 'ALLOWED_UIDS'),

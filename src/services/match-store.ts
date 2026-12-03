@@ -15,6 +15,7 @@ export const MATCH_EVENTS = [
   'MATCH_REVEALED',
   'MET_REPORTED',
   'MET_CONFIRMED',
+  'AGENT_REVIEWED',
 ] as const;
 export type MatchEventName = (typeof MATCH_EVENTS)[number];
 
@@ -25,6 +26,13 @@ export interface MatchRecord {
   skillIds: string[];
   interestIds: string[];
   languageIds: string[];
+  schoolIds: string[];
+  /** Fields of study both have, as the names to show. */
+  fields: string[];
+  /** Similar (not the same) skills, interests or fields: [mine, theirs] by name. */
+  similar: [string, string][];
+  /** Why the two match, written by the agent; null until it has looked at the pair. */
+  description: string | null;
   score: number;
   mine: MatchDecision;
   theirs: MatchDecision;
@@ -33,6 +41,8 @@ export interface MatchRecord {
   uids: [string, string];
   /** The two confirmed that they met in person. Only possible once both accepted. */
   met: boolean;
+  /** The event that was on when the match was made, if any. */
+  eventId: string | null;
 }
 
 /** One line of the log. `notification` is set for the NOTIFICATION_* events. */
@@ -106,9 +116,15 @@ const ADDED_COLUMNS: Record<string, string> = {
   shared_language_ids: "TEXT NOT NULL DEFAULT '[]'",
   score: 'INTEGER NOT NULL DEFAULT 0',
   met_at: 'TEXT',
+  event_id: 'TEXT',
   met_reported_a: 'TEXT',
   met_reported_b: 'TEXT',
   shared_interest_ids: "TEXT NOT NULL DEFAULT '[]'",
+  shared_school_ids: "TEXT NOT NULL DEFAULT '[]'",
+  shared_fields: "TEXT NOT NULL DEFAULT '[]'",
+  similar_topics: "TEXT NOT NULL DEFAULT '[]'",
+  target_points: 'INTEGER NOT NULL DEFAULT 0',
+  description: 'TEXT',
 };
 
 /** What two people share, and the score that follows from it. */
@@ -116,6 +132,12 @@ export interface SharedThings {
   skillIds: string[];
   interestIds: string[];
   languageIds: string[];
+  schoolIds: string[];
+  /** Fields of study both have, as the names to show. */
+  fields: string[];
+  /** Similar skills, interests or fields: [the pusher's, the other person's] by name. */
+  similar: [string, string][];
+  /** The points of everything above. The agent's points are kept in the row and added on top. */
   score: number;
 }
 
@@ -146,22 +168,24 @@ export class MatchStore {
   }
 
   /** One match per pair: creates it, or refreshes what the two share. */
-  upsert(uid: string, otherUid: string, shared: SharedThings, matchId: string, now: string): { id: string; created: boolean } {
+  upsert(uid: string, otherUid: string, shared: SharedThings, matchId: string, now: string, eventId: string | null = null): { id: string; created: boolean } {
     const [a, b] = [uid, otherUid].sort() as [string, string];
     const pairKey = `${a}|${b}`;
-    const values = [JSON.stringify(shared.skillIds), JSON.stringify(shared.interestIds), JSON.stringify(shared.languageIds), shared.score];
+    // Stored in the order of the sorted uids, so each side can be shown its own name first.
+    const similar = uid === a ? shared.similar : shared.similar.map(([mine, theirs]) => [theirs, mine]);
+    const values = [JSON.stringify(shared.skillIds), JSON.stringify(shared.interestIds), JSON.stringify(shared.languageIds), JSON.stringify(shared.schoolIds), JSON.stringify(shared.fields), JSON.stringify(similar), shared.score];
     return this.atomic(() => {
       const existing = this.db.prepare('SELECT id FROM matches WHERE pair_key = ?').get(pairKey) as { id: string } | undefined;
       if (existing) {
-        this.db.prepare('UPDATE matches SET shared_skill_ids = ?, shared_interest_ids = ?, shared_language_ids = ?, score = ? WHERE id = ?').run(...values, existing.id);
+        this.db.prepare('UPDATE matches SET shared_skill_ids = ?, shared_interest_ids = ?, shared_language_ids = ?, shared_school_ids = ?, shared_fields = ?, similar_topics = ?, score = ? + target_points WHERE id = ?').run(...values, existing.id);
         return { id: existing.id, created: false };
       }
       this.db
         .prepare(
-          `INSERT INTO matches (id, uid_a, uid_b, pair_key, shared_skill_ids, shared_interest_ids, shared_language_ids, score, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO matches (id, uid_a, uid_b, pair_key, shared_skill_ids, shared_interest_ids, shared_language_ids, shared_school_ids, shared_fields, similar_topics, score, created_at, event_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(matchId, a, b, pairKey, ...values, now);
+        .run(matchId, a, b, pairKey, ...values, now, eventId);
       this.insertEvent({ matchId, event: 'MATCH_CREATED' }, now);
       return { id: matchId, created: true };
     });
@@ -183,20 +207,41 @@ export class MatchStore {
         skillIds: JSON.parse(row.shared_skill_ids as string) as string[],
         interestIds: JSON.parse(row.shared_interest_ids as string) as string[],
         languageIds: JSON.parse(row.shared_language_ids as string) as string[],
+        schoolIds: JSON.parse(row.shared_school_ids as string) as string[],
+        fields: JSON.parse(row.shared_fields as string) as string[],
+        similar: (JSON.parse(row.similar_topics as string) as [string, string][]).map(([ofA, ofB]) => (isA ? [ofA, ofB] : [ofB, ofA])),
+        description: (row.description as string | null) ?? null,
         score: row.score as number,
         mine: (isA ? row.decision_a : row.decision_b) as MatchDecision,
         theirs: (isA ? row.decision_b : row.decision_a) as MatchDecision,
         otherUid: (isA ? row.uid_b : row.uid_a) as string,
         uids: [row.uid_a as string, row.uid_b as string],
         met: row.met_at !== null,
+        eventId: (row.event_id as string | null) ?? null,
       };
     });
   }
 
+  /** The match of two accounts, if there is one. */
+  idOf(uidA: string, uidB: string): string | undefined {
+    const row = this.db.prepare('SELECT id FROM matches WHERE pair_key = ?').get([uidA, uidB].sort().join('|')) as { id: string } | undefined;
+    return row?.id;
+  }
+
+  /** The agent's verdict on a match: its points replace earlier agent points in the score, and its description is kept. */
+  applyReview(matchId: string, targetPoints: number, description: string | null, now: string): void {
+    this.atomic(() => {
+      this.db
+        .prepare('UPDATE matches SET score = score - target_points + ?, target_points = ?, description = ? WHERE id = ?')
+        .run(targetPoints, targetPoints, description, matchId);
+      this.insertEvent({ matchId, event: 'AGENT_REVIEWED', detail: `target ${targetPoints}` }, now);
+    });
+  }
+
   /** The two accounts of a match and its score, or undefined when it does not exist (any more). */
-  pairOf(matchId: string): { uids: [string, string]; score: number } | undefined {
-    const row = this.db.prepare('SELECT uid_a, uid_b, score FROM matches WHERE id = ?').get(matchId) as Raw | undefined;
-    return row ? { uids: [row.uid_a as string, row.uid_b as string], score: row.score as number } : undefined;
+  pairOf(matchId: string): { uids: [string, string]; score: number; eventId: string | null } | undefined {
+    const row = this.db.prepare('SELECT uid_a, uid_b, score, event_id FROM matches WHERE id = ?').get(matchId) as Raw | undefined;
+    return row ? { uids: [row.uid_a as string, row.uid_b as string], score: row.score as number, eventId: (row.event_id as string | null) ?? null } : undefined;
   }
 
   /** Records that the two met in person, once. False when they have not both accepted (or the match is gone). */
