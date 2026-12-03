@@ -24,12 +24,23 @@ export const Match = Type.Object(
     myDecision: MatchDecision,
     /** The other person's name: shown with the match request, before anyone decided. */
     personName: Type.Union([Type.String(), Type.Null()]),
-    /** One point per shared skill, interest and language: higher means more in common. */
+    /** One point per shared skill, interest, language, school and field of study: higher means more in common. */
     score: Type.Integer({ minimum: 0 }),
+    /** The score as a percentage, 1 to 99: it rises fast with the first points and levels off. */
+    fit: Type.Integer({ minimum: 0, maximum: 99 }),
     sharedSkills: Type.Array(Type.String()),
     /** Interests both people have, including topics of their meetings. */
     sharedInterests: Type.Array(Type.String()),
     sharedLanguages: Type.Array(Type.String()),
+    /** Schools both studied at. The names come only once both accepted; the count is there from the start. */
+    sharedSchools: Type.Array(Type.String()),
+    sharedSchoolCount: Type.Integer({ minimum: 0 }),
+    /** Fields of study both have, e.g. "Computer Science". */
+    sharedFields: Type.Array(Type.String()),
+    /** Similar, not the same: pairs of [yours, theirs], e.g. ["Neo4j", "Graph databases"]. */
+    similarTopics: Type.Array(Type.Tuple([Type.String(), Type.String()])),
+    /** Why the two of you match, in a sentence or two. Null until the agent has looked at the pair. */
+    description: Type.Union([Type.String(), Type.Null()]),
     createdAt: Type.String(),
     person: Type.Union([MatchedPerson, Type.Null()]),
     /** True once the two confirmed that they met in person; it unlocks GET /matches/:id/graph. */

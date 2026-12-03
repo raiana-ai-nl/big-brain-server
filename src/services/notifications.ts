@@ -94,13 +94,16 @@ export class NotificationService {
   async drain(timeoutMs = 10_000): Promise<void> {
     if (this.inFlight.size === 0) return;
     let timer: NodeJS.Timeout | undefined;
+    let timedOut = false;
     const timeout = new Promise<void>((resolve) => {
       timer = setTimeout(() => {
+        timedOut = true;
         this.log.warn({ pending: this.inFlight.size }, 'Gave up waiting for notifications during shutdown');
         resolve();
       }, timeoutMs);
     });
-    await Promise.race([Promise.allSettled([...this.inFlight]), timeout]);
+    // Background work can start more of it (the agent pushes a match it found), so wait until none is left.
+    while (this.inFlight.size > 0 && !timedOut) await Promise.race([Promise.allSettled([...this.inFlight]), timeout]);
     clearTimeout(timer);
   }
 

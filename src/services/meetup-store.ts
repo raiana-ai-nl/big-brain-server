@@ -10,8 +10,13 @@ export const MEETUP_EVENTS = [
   'INVITE_SKIPPED',
   'INVITE_RECEIVED',
   'NO_SLOT_LEFT',
+  'GOING',
+  'NOT_GOING',
 ] as const;
 export type MeetupEventName = (typeof MEETUP_EVENTS)[number];
+
+/** A member's answer to the invite. Everyone starts as PENDING. */
+export type MeetupDecision = 'PENDING' | 'GOING' | 'NOT_GOING';
 
 export interface MeetupGroup extends PlannerGroup {
   room: string;
@@ -50,9 +55,13 @@ const SCHEMA = `
     created_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS meetup_members (
-    uid TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
     group_id TEXT NOT NULL,
-    joined_at TEXT NOT NULL
+    joined_at TEXT NOT NULL,
+    decision TEXT NOT NULL DEFAULT 'PENDING',
+    decided_at TEXT,
+    invited INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (uid, group_id)
   );
   CREATE INDEX IF NOT EXISTS meetup_members_group ON meetup_members (group_id);
   CREATE TABLE IF NOT EXISTS meetup_events (
@@ -70,8 +79,8 @@ type Raw = Record<string, string | number | null>;
 
 /**
  * Meetup groups in the same SQLite file as the matches: which skill and slot
- * a group has (`meetup_groups`), who is in it (`meetup_members`, one group per
- * person) and an append-only log of what happened (`meetup_events`).
+ * a group has (`meetup_groups`), who is in it (`meetup_members`: invited to one
+ * group at most, free to join others) and an append-only log of what happened (`meetup_events`).
  */
 export class MeetupStore {
   constructor(private readonly db: DatabaseSync) {
@@ -79,11 +88,34 @@ export class MeetupStore {
     // A file from before invites went by push has no device column yet.
     const columns = (this.db.prepare('PRAGMA table_info(meetup_events)').all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes('device_id')) this.db.exec('ALTER TABLE meetup_events ADD COLUMN device_id TEXT');
+    // A file from before the yes/no step has no answer per member yet.
+    const member = (this.db.prepare('PRAGMA table_info(meetup_members)').all() as { name: string }[]).map((c) => c.name);
+    if (!member.includes('decision')) this.db.exec("ALTER TABLE meetup_members ADD COLUMN decision TEXT NOT NULL DEFAULT 'PENDING'");
+    if (!member.includes('decided_at')) this.db.exec('ALTER TABLE meetup_members ADD COLUMN decided_at TEXT');
+    // A file from when a person could only be in one meetup: rebuilt so they can also join others. All rows were invites.
+    if (!member.includes('invited')) {
+      atomic(this.db, () => {
+        this.db.exec(`ALTER TABLE meetup_members RENAME TO meetup_members_old;
+          DROP INDEX IF EXISTS meetup_members_group;
+          CREATE TABLE meetup_members (
+            uid TEXT NOT NULL,
+            group_id TEXT NOT NULL,
+            joined_at TEXT NOT NULL,
+            decision TEXT NOT NULL DEFAULT 'PENDING',
+            decided_at TEXT,
+            invited INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (uid, group_id)
+          );
+          INSERT INTO meetup_members (uid, group_id, joined_at, decision, decided_at) SELECT uid, group_id, joined_at, decision, decided_at FROM meetup_members_old;
+          DROP TABLE meetup_members_old;
+          CREATE INDEX meetup_members_group ON meetup_members (group_id);`);
+      });
+    }
   }
 
-  /** Every group with its members, oldest first. */
+  /** Every group with the people invited to it, oldest first. People who joined on their own are not members here. */
   groups(): MeetupGroup[] {
-    const members = this.db.prepare('SELECT group_id, uid FROM meetup_members ORDER BY joined_at, uid').all() as Raw[];
+    const members = this.db.prepare('SELECT group_id, uid FROM meetup_members WHERE invited = 1 ORDER BY joined_at, uid').all() as Raw[];
     const rows = this.db.prepare('SELECT * FROM meetup_groups ORDER BY created_at, id').all() as Raw[];
     return rows.map((row) => ({
       id: row.id as string,
@@ -99,7 +131,7 @@ export class MeetupStore {
     }));
   }
 
-  /** The group this account is in, if any. */
+  /** The group this account was invited to, if any. */
   groupOf(uid: string): MeetupGroup | undefined {
     return this.groups().find((group) => group.memberUids.includes(uid));
   }
@@ -113,8 +145,11 @@ export class MeetupStore {
     return atomic(this.db, () => {
       const placed: { groupId: string; uid: string }[] = [];
       const add = (groupId: string, uid: string) => {
-        const { changes } = this.db.prepare('INSERT OR IGNORE INTO meetup_members (uid, group_id, joined_at) VALUES (?, ?, ?)').run(uid, groupId, now);
-        if (changes === 0) return;
+        if (this.db.prepare('SELECT 1 FROM meetup_members WHERE uid = ? AND invited = 1').get(uid)) return;
+        // Someone who had joined this group on their own becomes invited and keeps their answer.
+        this.db
+          .prepare('INSERT INTO meetup_members (uid, group_id, joined_at) VALUES (?, ?, ?) ON CONFLICT (uid, group_id) DO UPDATE SET invited = 1')
+          .run(uid, groupId, now);
         this.insertEvent({ groupId, event: 'MEMBER_ADDED', uid }, now);
         placed.push({ groupId, uid });
       };
@@ -130,6 +165,23 @@ export class MeetupStore {
       }
       for (const join of joins) add(join.groupId, join.uid);
       return placed;
+    });
+  }
+
+  /** Everyone with an answer for this group: the invited, and people who joined on their own (`invited` false). */
+  decisions(groupId: string): { uid: string; decision: MeetupDecision; invited: boolean }[] {
+    const rows = this.db.prepare('SELECT uid, decision, invited FROM meetup_members WHERE group_id = ?').all(groupId) as Raw[];
+    return rows.map((row) => ({ uid: row.uid as string, decision: row.decision as MeetupDecision, invited: row.invited === 1 }));
+  }
+
+  /** Saves a person's answer and logs it. The same answer again changes nothing. Someone not invited gets their own row. */
+  decide(groupId: string, uid: string, decision: 'GOING' | 'NOT_GOING', now: string): void {
+    atomic(this.db, () => {
+      this.db.prepare('INSERT OR IGNORE INTO meetup_members (uid, group_id, joined_at, invited) VALUES (?, ?, ?, 0)').run(uid, groupId, now);
+      const { changes } = this.db
+        .prepare('UPDATE meetup_members SET decision = ?, decided_at = ? WHERE group_id = ? AND uid = ? AND decision <> ?')
+        .run(decision, now, groupId, uid, decision);
+      if (changes !== 0) this.insertEvent({ groupId, event: decision, uid }, now);
     });
   }
 

@@ -186,17 +186,20 @@ A store created before these changes (with `SystemDevice`, `SystemSyncBatch` or
 
 ### Meetups: groups with a room and a time
 
-After every push the server also places people who share a skill into a **meetup
-group** and pushes each of them an invite. There is no accept step. It is
+After every push the server also places people who share a skill or an interest into a **meetup
+group** and pushes each of them an invite. Each person answers going or not going
+(`POST /api/v1/meetups/:id/decision`); until then their answer is pending. It is
 separate from the pair matches above and runs in the background, so it never
 slows or fails a sync.
 
 | Rule | Value |
 |---|---|
-| Who is grouped | Accounts whose `Person` has a `Skill`, grouped by one shared skill |
-| Groups per person | One. Once placed, a person is never moved, so nobody gets a cancellation |
+| Who is grouped | Accounts whose `Person` has a `Skill` or an `Interest`, grouped by one shared skill or interest. The invite names it in `skill` or in `interest`; the other is null |
+| Groups per person | Invited to one. Once placed, a person is never moved, so nobody gets a cancellation |
 | Smallest group | `MEETUP_MIN_SIZE` people (default 3) |
 | Largest group | The slot's `capacity` (default 8) |
+| Answer | `PENDING` until the person sends `{"going": true}` or `{"going": false}`. They may change it until the meetup starts (409 after). Kept per person in `meetup_members` (`decision`, `decided_at`) and logged as `GOING` / `NOT_GOING` in `meetup_events`. Not going does not take the person out of the group or free the seat. A person may also say they go to a meetup they were not invited to (from `GET /meetups/all`), while it has a free seat (409 when full); that is a `meetup_members` row with `invited = 0`, and they keep their own invite |
+| Counts | `GET /meetups` returns `people` (invited), `going`, `notGoing`, `pending` and the caller's `myDecision` |
 | Room and time | The next free slot in the slots file, one group per slot |
 | Late arrivals | Join the existing group for one of their skills (the largest), if it has room and has not started |
 | Second group | When a skill's group is full and enough new people share that skill |
@@ -273,7 +276,8 @@ lines; the group stays for the others.
 - **Graph version.** A monotonically increasing integer per brain, advanced only by batches that change something. Every changed node or relationship carries `bb_version`.
 - **No sync back.** There is no pull endpoint: the merged graph never leaves the server. The only data about other people a phone can get is a match it accepted, after the other person accepted too.
 - **Matches.** Inside every push transaction the server looks for other accounts whose `Person` shares at least one `Skill` or `Interest` with the pusher's (`(:Person)-[:HAS_SKILL]->(:Skill)<-[:HAS_SKILL]-(:Person)` or `(:Person)-[:INTERESTED_IN]->(:Interest)<-[:INTERESTED_IN]-(:Person)`, both people linked to an account through `personId`). Interests include the topics of a person's meetings, which the app links with `INTERESTED_IN`. Right after the commit each pair gets one row in `matches` (SQLite), however often either pushes; later pushes only refresh what the two share and the score, so a new shared interest never creates a second match or a second notification.
-  - **Score.** One point per shared `Skill`, one per shared `Interest` and one per shared `Language` (`SPEAKS`). A shared skill or interest is required: languages raise the score but never make a match on their own, since nearly everyone shares one. `GET /matches` returns `personName` (the other person's name), `score`, `sharedSkills`, `sharedInterests` and `sharedLanguages` from the start, so a person can use them to decide. The `MATCH_FOUND` push carries the score too. The rules and points are the `RULES` table in `src/services/matching.ts`.
+  - **Score.** One point per shared `Skill`, `Interest`, `Language` (`SPEAKS`), school (`STUDIED_AT` the same `School`) and field of study (the `field` text on each person's `Study`, compared without case and extra spaces). A shared skill, interest, school or field makes a match; languages raise the score but never make one on their own, since nearly everyone shares one. The same employer is deliberately not counted, so colleagues are not matched on it.
+  - **Fit.** The score is also returned as a percentage, `fit = round(100 × (1 − 0.6^score))`, at most 99: 1 point is 40%, 2 is 64%, 3 is 78%, 5 is 92% (`src/services/fit.ts`). The `MATCH_FOUND` push says "You have a new match (78% fit)" and carries `fit` next to `score`. School names (`sharedSchools`) come only once both accepted; `sharedSchoolCount` and `sharedFields` from the start. `GET /matches` returns `personName` (the other person's name), `score`, `sharedSkills`, `sharedInterests` and `sharedLanguages` from the start, so a person can use them to decide. The `MATCH_FOUND` push carries the score too. The rules and points are the `RULES` table in `src/services/matching.ts`.
   - **Notified once per device.** `MATCH_FOUND` goes to every active device with a push token of both people. A `NOTIFICATION_SENT` row is logged for each device FCM accepted, so the same event is never sent to a device twice; a `NOTIFICATION_FAILED` row is logged for the others, and a `NOTIFICATION_SKIPPED` row for a device that could not be tried (`no push token` or `device inactive`). The phone confirms with `POST /matches/:id/received`, which logs `NOTIFICATION_RECEIVED`.
   - **Mutual accept.** Each person answers with `POST /matches/:id/decision`. A decision is final. A decline is never shown to the other person: to them the match stays pending. When both accepted, the two Person nodes are connected with `MATCHED_WITH` (the only trace of a match in the graph), `MATCH_ACCEPTED` goes to both, and `GET /matches/:id` returns the other person's name, headline, skills and interests.
   - **Where two people meet is theirs to agree on.** The server gives a one-to-one match no table and no time.
@@ -429,12 +433,17 @@ Codes: `UNAUTHENTICATED` 401, `FORBIDDEN`/`DEVICE_INACTIVE` 403, `NOT_FOUND` 404
 | POST | `/api/v1/sync/push` | Submit a batch |
 | GET | `/api/v1/events` | The events from `config/events.json`, with the current one marked |
 | GET | `/api/v1/meetups` | Your meetup invite: skill, room, venue, time, number of people |
+| GET | `/api/v1/meetups/all` | Every meetup: yours (`recommended: true`) and the ones set up for other people (`false`), with counts and no names |
 | POST | `/api/v1/meetups/:id/received` | Confirm that this device received the invite push |
+| POST | `/api/v1/meetups/:id/decision` | Say whether you will go: `{"going": true}` or `{"going": false}` |
 | GET | `/api/v1/matches/:id/messages` | The chat with your match, once both accepted |
 | POST | `/api/v1/matches/:id/messages` | Send a chat message to your match |
 | POST | `/api/v1/met` | Say that you met a person (`{personId}`); counts on your accepted match with them, if any |
 | POST | `/api/v1/matches/:id/met` | Say that you met your match in person; met once both said so |
 | GET | `/api/v1/matches/:id/graph` | The other person's whole graph, once you two met in person |
+| GET | `/api/v1/interests` | Every interest with a `score`: how many different people have it. No person data |
+| GET | `/api/v1/skills` | Every skill with a `score`: how many different people have it. No person data |
+| GET | `/api/v1/matches/count` | How many matches you are part of (`{total}`) |
 | GET | `/api/v1/matches` | Your matches: the other person's name and the score; headline and skills only when both accepted |
 | GET | `/api/v1/matches/:id` | One match |
 | POST | `/api/v1/matches/:id/received` | Confirm this device received the push (`{deviceId, event}`) |

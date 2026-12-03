@@ -74,6 +74,7 @@ export class SynchronisationService {
     private readonly matching: MatchingService,
     private readonly meetups: MeetupService,
     private readonly meetings: MeetingService,
+    private readonly agent: { dispatch(uid: string): void },
     private readonly config: Pick<AppConfig, 'brainId' | 'sync'>,
     private readonly log: FastifyBaseLogger,
   ) {}
@@ -159,6 +160,8 @@ export class SynchronisationService {
     for (const matchId of newMatches) this.matching.dispatch(matchId, 'MATCH_FOUND');
     // The pusher, or people who were waiting for one more, may now fit a meetup group.
     this.meetups.dispatch();
+    // The agent links similar names, weighs targets and writes why each pair matches. Off without an OpenAI key.
+    this.agent.dispatch(identity.uid);
     for (const meetingId of syncedMeetings) this.meetings.notifyParticipants(meetingId);
     return result;
   }

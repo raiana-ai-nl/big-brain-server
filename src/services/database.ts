@@ -60,7 +60,8 @@ export class DatabaseService {
     private readonly dbPath: string,
     private readonly queue: SerialQueue,
     private readonly log: FastifyBaseLogger,
-    private readonly options: { statementTimeoutMs: number } = { statementTimeoutMs: 0 },
+    // `schema` replaces the Big Brain schema: the agent's memory is a second store with its own.
+    private readonly options: { statementTimeoutMs: number; schema?: readonly string[] } = { statementTimeoutMs: 0 },
   ) {
     this.tx = {
       query: async <T extends Row = Row>(cypher: string, params?: Params) => {
@@ -90,7 +91,7 @@ export class DatabaseService {
     this.conn = this.db.connect();
     if (this.options.statementTimeoutMs > 0) this.conn.setStatementTimeout(this.options.statementTimeoutMs);
     await this.queue.run('schema.init', async () => {
-      for (const statement of SCHEMA_STATEMENTS) await this.tx.query(statement);
+      for (const statement of this.options.schema ?? SCHEMA_STATEMENTS) await this.tx.query(statement);
     });
     this.ready = true;
     this.openedAt = new Date().toISOString();

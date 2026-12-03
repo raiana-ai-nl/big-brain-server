@@ -21,6 +21,7 @@ services:
       TLS_KEY_PATH: /app/certs/server.key
       TLS_CA_PATH: /app/certs/rootCA.pem
       RELATE_DB_PATH: /data/relate
+      AGENT_MEMORY_DB_PATH: /data/agent-memory
       MEETUP_SLOTS_PATH: /app/config/meetup-slots.json
       EVENTS_PATH: /app/config/events.json
       GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase_service_account
